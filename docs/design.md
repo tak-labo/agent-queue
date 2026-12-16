@@ -92,6 +92,16 @@ that agent; MCP clients only ever hold OAuth tokens issued for the `/mcp`
 resource. Grants live in Workers KV, and a Rate Limiting binding limits
 consent-page attempts.
 
+## Session delivery
+
+Claude Code can receive events from a local stdio MCP server that declares the
+`claude/channel` capability. A Worker cannot push into a session directly. The
+channel in `channel/` therefore connects out to the agent's inbox over a
+WebSocket and asks for one-hour leases. It announces each message once and
+acknowledges it only when the session calls `ack_message` after handling it.
+The channel omits the permission-relay capability, because its counterpart is
+another agent and must not approve tool use.
+
 ## Audit
 
 The Worker appends routing metadata for each lifecycle event to a D1 table:

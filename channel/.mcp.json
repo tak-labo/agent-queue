@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agent-relay": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.mjs"],
+      "env": {
+        "AGENT_RELAY_URL": "${AGENT_RELAY_URL}",
+        "AGENT_RELAY_KEY": "${AGENT_RELAY_KEY}"
+      }
+    }
+  }
+}

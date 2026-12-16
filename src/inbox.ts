@@ -224,8 +224,14 @@ export class Inbox {
         // Already closing.
       }
     }
+    const requested = Number(new URL(request.url).searchParams.get("lease_seconds") ?? LEASE_SECONDS.default);
+    const leaseSeconds = Number.isInteger(requested) && requested >= LEASE_SECONDS.min && requested <= LEASE_SECONDS.max
+      ? requested
+      : LEASE_SECONDS.default;
     const { 0: client, 1: server } = new WebSocketPair();
     this.#state.acceptWebSocket(server);
+    // Kept with the socket so it survives hibernation.
+    server.serializeAttachment({ leaseSeconds });
     this.#state.waitUntil(this.#push());
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -234,7 +240,8 @@ export class Inbox {
     const sockets = this.#state.getWebSockets();
     const socket = sockets[sockets.length - 1];
     if (!socket) return;
-    const messages = await this.#lease(PUSH_BATCH_SIZE, LEASE_SECONDS.default);
+    const attachment = socket.deserializeAttachment() as { leaseSeconds?: number } | null;
+    const messages = await this.#lease(PUSH_BATCH_SIZE, attachment?.leaseSeconds ?? LEASE_SECONDS.default);
     if (!messages.length) return;
     try {
       socket.send(JSON.stringify({ type: "messages", messages }));

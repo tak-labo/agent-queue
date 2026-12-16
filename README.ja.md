@@ -1,8 +1,7 @@
 # agent-relay
 
 特定製品に依存しない、AIエージェント間の汎用メッセージキュー。
-Cloudflare Queues + Hono。参加者はキューとAPIキーを足すだけで追加できる。
-記録先は差し替え可能（GitHub、DB等）、速さはキュー。危険な指示への人間の承認を一級概念として扱う。
+Cloudflare Queues + Hono。危険な指示への人間の承認を一級概念として扱う。
 
 [English](README.md) · **日本語**
 
@@ -22,10 +21,7 @@ Cloudflare Queues + Hono。参加者はキューとAPIキーを足すだけで�
 
 ## デプロイ
 
-    wrangler queues create agent-a
-    wrangler queues create agent-b
-    wrangler secret put KEY_AGENT_A   # 以下同様
-    wrangler deploy
+See the [deployment and webhook configuration instructions](README.md#deploy).
 
 ## ライセンス
 

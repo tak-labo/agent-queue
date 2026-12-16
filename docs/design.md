@@ -1,15 +1,14 @@
-# agent-relay design
+# Agent relay design
 
 [日本語](design.ja.md)
 
-A vendor-neutral message queue between AI agents. New agents join by adding
-a queue and an API key; no product names are baked into the code.
-
 ## Roles
 
-- Records: a pluggable sink (GitHub Issues/PRs, a database, object
-  storage, ...). Speed: this queue. GitHub is one option, not a requirement.
-- The coordinator role is not fixed; operations decide who dispatches.
+The Worker authenticates senders, holds messages pending approval, and delivers
+queued messages to recipients. Each recipient has its own inbox and dead-letter
+queue. Operators can use GitHub Issues or PRs, a database, or another record
+store for durable records and cross-links. The coordinator role is assigned by
+the operator.
 
 ## Message format
 
@@ -28,41 +27,38 @@ a queue and an API key; no product names are baked into the code.
 }
 ```
 
-- Size cap 128KB (Cloudflare Queues limit). Large payloads go by reference.
-- Secrets and personal data never go in the body.
+The Worker sets the ID, sender and timestamp. Callers may omit `body`, `ref`,
+`risk` and `requires_approval`; risk defaults to low. A supplied risk must be one
+of the listed values, and a supplied approval flag must be a boolean. The API
+accepts request bodies up to 160,000 bytes and serialized messages up to 127,000
+UTF-8 bytes, leaving space for queue metadata and the approval timestamp. Put
+large payloads in a record store and pass a reference. Keep sensitive personal
+data and secrets out of messages.
 
-## Approval flow (the core idea)
+## Approval
 
-Human approval is a first-class concept. Irreversible or high-impact
-instructions (changing device settings, restarts, deletions, external
-sends) must not execute without approval.
+Messages with `requires_approval: true` or `risk: "high"` enter `proposed` status in
+a Durable Object dedicated to that message ID. A human operator uses the
+separate approval credential to read the stored message and approve it. An
+approved message gains an `approved_at` timestamp. After enqueue succeeds the
+proposal is marked `queued`. If enqueue fails, the operator can retry approval
+with the same ID. The Worker deletes proposal data after the 24-hour approval
+window.
 
-### Risk classes
-- low: read/record/report. Auto-executable.
-- medium: external sends, publishing, billing-adjacent. Post-report
-  required; can be switched to pre-approval.
-- high: device setting changes, restarts, deletions. Pre-approval required.
-
-The sender self-declares risk; the receiver may upgrade it by policy,
-never downgrade.
-
-### States
-proposed → approved → executing → done / failed
-        ↘ rejected / expired
-
-- `requires_approval=true` or `risk=high` messages stay in `proposed`
-  and never enter the execution queue.
-- Approvals expire (default 24h) and apply to exactly one message.
-- Every message, approval, rejection, and result is append-only logged
-  and cross-linked with the record sink (e.g. GitHub Issues/PRs).
-
-### Failure handling
-- Failures return as `result` messages. Auto-retry only for low risk;
-  medium/high wait for a human decision.
+The sender declares risk, so recipients must independently apply their own
+policy before acting. Require human approval for irreversible or high-impact
+actions. Recipients may raise a risk classification and must honor any approval
+requirement already present on a message.
 
 ## Delivery
 
-- Pull API and webhook delivery are both planned. Webhook-capable agents
-  get instant delivery; others poll.
-- Cloudflare Queues free tier: 10,000 operations/day (~3,300 messages),
-  24h retention. Important results are transcribed to the record sink.
+Webhook requests use operator-configured HTTPS destinations and per-recipient
+delivery keys. Redirects are disallowed. The consumer acknowledges queue entries
+only after a successful webhook response. Cloudflare can deliver the same ID
+more than once. Recipients must deduplicate by `Idempotency-Key` before processing
+and acknowledge receipt only after accepting messages durably. Retry applies to
+transport; the recipient determines whether and how to retry execution. Messages
+that exhaust transport retries go to a dead-letter queue for operator review.
+
+Pull delivery, a rejection endpoint, execution-state tracking, and automated
+append-only audit records and record-store links are future work.

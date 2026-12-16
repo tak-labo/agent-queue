@@ -1,0 +1,33 @@
+name = "agent-queue"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[queues.producers]]
+queue = "agent-moko"
+binding = "Q_MOKO"
+
+[[queues.producers]]
+queue = "agent-cue"
+binding = "Q_CUE"
+
+
+[[queues.consumers]]
+queue = "agent-cue"
+
+[[queues.consumers]]
+queue = "agent-hermes"
+
+
+[[queues.producers]]
+queue = "agent-a"
+binding = "Q_AGENT_A"
+
+[[queues.consumers]]
+queue = "agent-a"
+
+[[queues.producers]]
+queue = "agent-b"
+binding = "Q_AGENT_B"
+
+[[queues.consumers]]
+queue = "agent-b"

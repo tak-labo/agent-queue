@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as relay from '../src/index.ts';
+import { fakeAudit, fakeKv, fakeWorkflows } from './fakes.mjs';
 
 const agentKey = 'test-agent-a';
 const approvalKey = 'test-approver';
@@ -30,8 +31,11 @@ function fixture() {
         return { fetch: (url, init) => objects.get(id).fetch(new Request(url, init)) };
       },
     },
+    PROPOSALS_KV: fakeKv(),
+    AUDIT: fakeAudit(),
   };
-  return { env, queued };
+  env.APPROVAL_WORKFLOW = fakeWorkflows(env);
+  return { env, queued, audit: env.AUDIT.rows };
 }
 
 function request(env, path, { key = agentKey, auth = `Bearer ${key}`, body, method = 'POST' } = {}) {
@@ -102,19 +106,29 @@ test('a sender can check only its own proposal status', async () => {
   assert.ok(approved.approved_at);
 });
 
-test('a temporary queue failure can be retried with the same proposal', async () => {
+test('a temporary queue failure is retried by the workflow', async () => {
   const { env, queued } = fixture();
-  const response = await send(env, { risk: 'high' });
-  assert.equal(response.status, 202);
-  const { id } = await response.json();
+  const { id } = await (await send(env, { risk: 'high' })).json();
   const queue = env.Q_AGENT_B;
-  env.Q_AGENT_B = { send: async () => { throw new Error('queue unavailable'); } };
-  const approve = () => request(env, `/proposals/${id}/approve`, { key: approvalKey });
-  assert.equal((await approve()).status, 503);
-  env.Q_AGENT_B = queue;
-  assert.equal((await approve()).status, 200);
+  let failures = 2;
+  env.Q_AGENT_B = { send: async (message) => {
+    if (failures-- > 0) throw new Error('queue unavailable');
+    return queue.send(message);
+  } };
+  const approved = await request(env, `/proposals/${id}/approve`, { key: approvalKey });
+  assert.equal(approved.status, 200);
   assert.equal(queued.length, 1);
   assert.equal(queued[0].id, id);
+});
+
+test('a queue that never recovers fails the approval workflow visibly', async () => {
+  const { env, queued } = fixture();
+  const { id } = await (await send(env, { risk: 'high' })).json();
+  env.Q_AGENT_B = { send: async () => { throw new Error('queue unavailable'); } };
+  assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 503);
+  const proposal = await request(env, `/proposals/${id}`, { key: approvalKey, method: 'GET' });
+  assert.equal((await proposal.json()).status, 'failed');
+  assert.equal(queued.length, 0);
 });
 
 test('an expired proposal cannot enter the queue', async (t) => {
@@ -126,6 +140,64 @@ test('an expired proposal cannot enter the queue', async (t) => {
   t.mock.method(Date, 'now', () => 10 + 24 * 60 * 60 * 1000);
   assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 410);
   assert.equal(queued.length, 0);
+});
+
+test('a timed-out workflow records the expiry and deletes the stored message', async () => {
+  const { env, queued, audit } = fixture();
+  const { id } = await (await send(env, { risk: 'high' })).json();
+  await env.APPROVAL_WORKFLOW.expire(id);
+  assert.equal(env.PROPOSALS_KV.data.size, 0);
+  assert.equal((await request(env, `/proposals/${id}`, { key: approvalKey, method: 'GET' })).status, 410);
+  assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 410);
+  assert.equal(queued.length, 0);
+  assert.deepEqual(audit.map((row) => row.event), ['proposed', 'expired']);
+});
+
+test('an operator can reject a proposal, which then cannot be approved', async () => {
+  const { env, queued, audit } = fixture();
+  const { id } = await (await send(env, { risk: 'high' })).json();
+  const rejected = await request(env, `/proposals/${id}/reject`, { key: approvalKey });
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(await rejected.json(), { ok: true, status: 'rejected', decided_by: 'approval-key' });
+  assert.equal((await request(env, `/proposals/${id}/reject`, { key: approvalKey })).status, 200);
+  const approve = await request(env, `/proposals/${id}/approve`, { key: approvalKey });
+  assert.equal(approve.status, 409);
+  assert.equal(queued.length, 0);
+  assert.equal(env.PROPOSALS_KV.data.size, 0);
+  assert.deepEqual(audit.at(-1).event, 'rejected');
+  const status = await (await request(env, `/my-proposals/${id}`, { method: 'GET' })).json();
+  assert.equal(status.status, 'rejected');
+});
+
+test('an approved proposal cannot be rejected afterwards', async () => {
+  const { env } = fixture();
+  const { id } = await (await send(env, { risk: 'high' })).json();
+  await request(env, `/proposals/${id}/approve`, { key: approvalKey });
+  assert.equal((await request(env, `/proposals/${id}/reject`, { key: approvalKey })).status, 409);
+});
+
+test('proposals created before workflows stay approvable until they expire', async () => {
+  const { env, queued, audit } = fixture();
+  const id = '12345678-1234-4234-8234-123456789abc';
+  const message = {
+    id, from: 'agent-a', to: 'agent-b', type: 'task', subject: 'Legacy', body: '', ref: null,
+    risk: 'high', requires_approval: true, created_at: new Date().toISOString(),
+  };
+  await env.APPROVALS.get(id).fetch('https://approval.internal/', { method: 'PUT', body: JSON.stringify(message) });
+  const read = await request(env, `/proposals/${id}`, { key: approvalKey, method: 'GET' });
+  assert.equal(read.status, 200);
+  assert.equal((await read.json()).message.subject, 'Legacy');
+  assert.equal((await request(env, `/proposals/${id}/reject`, { key: approvalKey })).status, 409);
+  assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 200);
+  assert.equal(queued[0].id, id);
+  assert.equal(audit.at(-1).actor, 'approval-key');
+});
+
+test('an unknown proposal ID explains that new proposals can take a moment', async () => {
+  const { env } = fixture();
+  const response = await request(env, '/proposals/12345678-1234-4234-8234-123456789abc', { key: approvalKey, method: 'GET' });
+  assert.equal(response.status, 404);
+  assert.match((await response.json()).detail, /up to a minute/);
 });
 
 test('an oversized serialized message is rejected before reaching the queue', async () => {

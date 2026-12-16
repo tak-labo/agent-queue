@@ -4,6 +4,8 @@ export type AuditEvent =
   | "sent"
   | "proposed"
   | "approved"
+  | "rejected"
+  | "expired"
   | "delivered"
   | "delivery_failed"
   | "held"

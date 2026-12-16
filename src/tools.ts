@@ -1,7 +1,9 @@
+import { bodyBytes, deleteBody, MAX_BODY_BYTES, offloadBody } from "./bodies.ts";
 import { BATCH_SIZE, LEASE_SECONDS, parseLeaseIds, parseReleases } from "./inbox.ts";
 import { enqueue, fitsInQueue, inboxFor, parseMessage } from "./message.ts";
 import type { Agent, Bindings, Message } from "./message.ts";
 import { observe } from "./observe.ts";
+import { propose, readProposal } from "./proposals.ts";
 
 /**
  * Operations shared by the REST API and the MCP server. Each returns a status
@@ -27,24 +29,37 @@ async function callInbox(env: Bindings, agent: Agent, path: string, init: Reques
   }
 }
 
+const TOO_LARGE: Outcome = {
+  status: 413,
+  body: { error: `message too large; bodies may be up to ${MAX_BODY_BYTES} bytes and other fields must stay small` },
+};
+
 export async function submit(env: Bindings, sender: Agent, input: unknown): Promise<Outcome> {
-  const message = parseMessage(input, sender);
+  let message = parseMessage(input, sender);
   if (!message) return { status: 400, body: { error: "invalid message" } };
-  if (!fitsInQueue(message)) return { status: 413, body: { error: "message too large" } };
+  if (!fitsInQueue(message)) {
+    // Only a body that will not fit inline goes to R2; small messages are unchanged.
+    if (!env.BODIES || bodyBytes(message.body) > MAX_BODY_BYTES) return TOO_LARGE;
+    const offloaded = { ...message, body: "" };
+    if (!fitsInQueue({ ...offloaded, body_ref: { size: 0, sha256: "0".repeat(64), url: "" } })) return TOO_LARGE;
+    try {
+      message = await offloadBody(env, message);
+    } catch {
+      return { status: 503, body: { error: "message could not be accepted" } };
+    }
+  }
   try {
     if (message.requires_approval) {
-      const proposal = env.APPROVALS.get(env.APPROVALS.idFromName(message.id));
-      const outcome = await json(await proposal.fetch("https://approval.internal/", {
-        method: "PUT",
-        body: JSON.stringify(message),
-      }));
+      const outcome = await propose(env, message);
       if (outcome.status < 300) await observe(env, "proposed", { message, actor: message.from });
+      else await deleteBody(env, message).catch(() => {});
       return outcome;
     }
     await enqueue(env, message);
     await observe(env, "sent", { message, actor: message.from });
     return { status: 200, body: { ok: true, id: message.id } };
   } catch {
+    await deleteBody(env, message).catch(() => {});
     return { status: 503, body: { error: "message could not be accepted" } };
   }
 }
@@ -80,18 +95,12 @@ export async function proposalStatus(env: Bindings, agent: Agent, id: string): P
   const notFound = { status: 404, body: { error: "proposal not found" } };
   if (!PROPOSAL_ID.test(id)) return notFound;
   try {
-    const outcome = await json(await env.APPROVALS.get(env.APPROVALS.idFromName(id)).fetch("https://approval.internal/"));
-    if (outcome.status === 410) return outcome;
-    const proposal = outcome.body as { message?: Message; status?: string; expiresAt?: number };
-    if (outcome.status !== 200 || proposal.message?.from !== agent) return notFound;
+    const outcome = await readProposal(env, id);
+    if (outcome.body.from !== agent) return outcome.status === 404 ? outcome : notFound;
+    const { status, expires_at: expiresAt, decided_at: decidedAt, approved_at: approvedAt } = outcome.body;
     return {
-      status: 200,
-      body: {
-        id,
-        status: proposal.status,
-        expires_at: new Date(proposal.expiresAt ?? 0).toISOString(),
-        approved_at: proposal.message.approved_at ?? null,
-      },
+      status: outcome.status,
+      body: { id, status, expires_at: expiresAt, decided_at: decidedAt ?? null, approved_at: approvedAt ?? null },
     };
   } catch {
     return { status: 503, body: { error: "proposal unavailable" } };

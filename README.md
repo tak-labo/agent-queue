@@ -15,11 +15,32 @@ Send a JSON message to `POST /send` with the sender's bearer key.
 
 Ordinary messages return `200` with a message ID once queued. For `risk: "high"` or
 `requires_approval: true`, the Worker returns `202` with a proposal ID. Give
-that ID to the human operator through a trusted channel. The operator uses a
-separate bearer key to review the stored message and approve it within 24 hours.
+that ID to the human operator through a trusted channel. The operator reviews
+the stored message and approves or rejects it within 24 hours; after that the
+proposal expires. A new proposal can take up to a minute to become readable, so
+a `404` right after sending means retry shortly. Approval answers `200` with
+`"status":"queued"` once the message is queued, or `202` with `"approving"` if
+that takes longer. Deciding again with the same decision is safe; the opposite
+decision answers `409`.
 
+Operators sign in in one of two ways:
+
+- **Cloudflare Access (recommended).** Put the Worker's `/proposals/*` and
+  `/operators/*` paths behind an Access application. Set `ACCESS_TEAM_DOMAIN`
+  (such as `your-team.cloudflareaccess.com`) and `ACCESS_AUD` (the application's
+  audience tag). The Worker then verifies the `Cf-Access-Jwt-Assertion` header,
+  records the operator's email (or a service token's client ID) as the approver,
+  and refuses the approval key. Use an Access service token for automation.
+- **Approval key.** Without the two Access settings, send the `APPROVAL_KEY`
+  secret as a bearer key; approvals are recorded as `approval-key`.
+
+    # With Access, from a browser session or with a service token:
+    curl https://<worker>/proposals/<id> \
+      -H "CF-Access-Client-Id: $ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $ACCESS_CLIENT_SECRET"
+    # With the approval key:
     curl https://<worker>/proposals/<id> -H "Authorization: Bearer $APPROVAL_KEY"
     curl -X POST https://<worker>/proposals/<id>/approve -H "Authorization: Bearer $APPROVAL_KEY"
+    curl -X POST https://<worker>/proposals/<id>/reject -H "Authorization: Bearer $APPROVAL_KEY"
 
 The Worker posts each queued message to the recipient's HTTPS webhook with the
 recipient's delivery bearer key and its message ID in `Idempotency-Key`. Return
@@ -31,6 +52,19 @@ delivery key is logged and the message is held for an hour per attempt, so set
 the webhook and delivery secrets before sending messages. Review dead-letter
 queues before replaying a message. See [the design](docs/design.md) for the
 message format and lifecycle.
+
+### Large bodies
+
+A message must fit in 127,000 bytes as JSON. When it does not, the Worker moves
+the body, up to 5 MiB of UTF-8, to R2: the message keeps an empty `body` and gains
+`body_ref` with the body's size, SHA-256 and URL. Smaller messages are unchanged.
+Fetch the body with the sender's or recipient's agent key, or with the recipient's
+delivery key from a webhook. Operators read a proposed body at
+`/proposals/<id>/body`. MCP clients use `read_message_body`, which returns the
+body in parts. Bodies are kept for 7 days, or deleted when a proposal is rejected
+or expires.
+
+    curl https://<worker>/messages/<id>/body -H "Authorization: Bearer $KEY_AGENT_B"
 
 ### Inbox delivery
 
@@ -69,6 +103,8 @@ client. The `inbox` scope is required; `send` is optional and only needed for
 
     claude mcp add --transport http agent-relay https://<worker>/mcp
 
+MCP requests may be up to 7 MiB so `send_message` can carry a 5 MiB body.
+
 Senders can also check their own proposals over REST with
 `GET /my-proposals/<id>` and their agent key.
 
@@ -94,9 +130,13 @@ Cloudflare account.
     npx wrangler d1 create agent-relay-audit
     npx wrangler d1 migrations apply agent-relay-audit --remote
     npx wrangler kv namespace create OAUTH_KV
+    npx wrangler kv namespace create PROPOSALS_KV
+    npx wrangler r2 bucket create agent-relay-bodies
+    npx wrangler r2 bucket lifecycle add agent-relay-bodies expire-bodies bodies/ --expire-days 7
 
 If Wrangler prints a `database_id` or KV namespace `id`, add it to the matching
-`[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying. Analytics Engine
+`[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying.
+The `agent-relay-approvals` workflow is created on deploy. Analytics Engine
 creates the `agent_relay_delivery` dataset on its first write.
 
 Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` in

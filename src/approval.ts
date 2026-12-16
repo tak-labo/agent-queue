@@ -40,7 +40,8 @@ export class Approval {
 
     if (request.method === "POST") {
       // Share the enqueue result across simultaneous approval requests for this ID.
-      this.#inFlight ??= this.#approve().finally(() => { this.#inFlight = undefined; });
+      const actor = request.headers.get("X-Approver") ?? "operator";
+      this.#inFlight ??= this.#approve(actor).finally(() => { this.#inFlight = undefined; });
       const status = await this.#inFlight;
       const body = status === 200 ? { ok: true, status: "queued" } : { error: ERRORS[status] };
       return Response.json(body, { status });
@@ -52,7 +53,7 @@ export class Approval {
     return Response.json(proposal);
   }
 
-  async #approve(): Promise<ApprovalResult> {
+  async #approve(actor: string): Promise<ApprovalResult> {
     const storage = this.#state.storage;
     const proposal = await storage.get<Proposal>("proposal");
     if (!proposal) return 404;
@@ -71,7 +72,7 @@ export class Approval {
     }
     // An interrupted write can lead to redelivery with the same message ID.
     await storage.put<Proposal>("proposal", { ...proposal, message, status: "queued" });
-    await observe(this.#env, "approved", { message, actor: "operator" });
+    await observe(this.#env, "approved", { message, actor });
     return 200;
   }
 

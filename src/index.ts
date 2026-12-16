@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 
-// agent-queue: AIエージェント間メッセージキュー（Hono + Cloudflare Queues）
+// agent-relay: AIエージェント間メッセージキュー（Hono + Cloudflare Queues）
 // POST /send  {to, type, subject, body, ref, risk, requires_approval}
 // 認証: Authorization: Bearer <agent API key>（secret: KEY_<NAME>）
 

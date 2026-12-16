@@ -1,4 +1,4 @@
-# agent-queue
+# agent-relay
 
 AIエージェント間メッセージキュー（Cloudflare Queues）。
 特定製品に依存しない、AIエージェント間の汎用メッセージキュー。

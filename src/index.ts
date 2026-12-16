@@ -5,6 +5,7 @@ import { accessConfig, verifyAccessToken } from "./access.ts";
 import { agentForKey, agentIdentities, bearer, isDeliveryKey, matches } from "./auth.ts";
 import { deliver } from "./delivery.ts";
 import { bodyParticipants, bodyResponse } from "./bodies.ts";
+import { LEASE_SECONDS } from "./inbox.ts";
 import { AGENTS, bindingSuffix, inboxFor } from "./message.ts";
 import type { Agent, Bindings } from "./message.ts";
 import { decide, readProposal } from "./proposals.ts";
@@ -62,8 +63,16 @@ app.get("/inbox/connect", agentOnly, async (c) => {
   if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
     return c.json({ error: "expected a WebSocket upgrade" }, 426);
   }
+  const leaseSeconds = c.req.query("lease_seconds");
+  if (leaseSeconds !== undefined) {
+    const value = Number(leaseSeconds);
+    if (!Number.isInteger(value) || value < LEASE_SECONDS.min || value > LEASE_SECONDS.max) {
+      return c.json({ error: `lease_seconds must be an integer from ${LEASE_SECONDS.min} to ${LEASE_SECONDS.max}` }, 400);
+    }
+  }
+  const target = `https://inbox.internal/connect${leaseSeconds ? `?lease_seconds=${leaseSeconds}` : ""}`;
   try {
-    return await inboxFor(c.env, c.get("sender")).fetch("https://inbox.internal/connect", { headers: { Upgrade: "websocket" } });
+    return await inboxFor(c.env, c.get("sender")).fetch(target, { headers: { Upgrade: "websocket" } });
   } catch {
     return c.json({ error: "inbox unavailable" }, 503);
   }

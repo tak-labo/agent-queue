@@ -32,7 +32,9 @@ function fakeSocket() {
   return {
     sent: [],
     closed: null,
+    attachment: null,
     send(data) { this.sent.push(JSON.parse(data)); },
+    deserializeAttachment() { return this.attachment; },
     close(code, reason) { this.closed = { code, reason }; },
   };
 }
@@ -178,6 +180,28 @@ test('a connected socket receives new messages and can acknowledge them', async 
   assert.deepEqual(socket.sent[1], { type: 'settled', acked: [pushed.lease_id], released: [], unknown: [] });
   await inbox.webSocketMessage(socket, 'not json');
   assert.equal(socket.sent[2].type, 'error');
+});
+
+test('a socket can ask for longer leases on pushed messages', async (t) => {
+  const { sockets, call } = inboxFixture();
+  const socket = fakeSocket();
+  socket.attachment = { leaseSeconds: 3600 };
+  sockets.push(socket);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  await call('PUT', '/messages', message('m-1'));
+  t.mock.timers.setTime(now + 301_000);
+  assert.deepEqual(await pull(call), [], 'still leased after the default 300 seconds');
+  t.mock.timers.setTime(now + 3_601_000);
+  assert.equal((await pull(call)).length, 1);
+});
+
+test('the connect route validates lease_seconds', async () => {
+  const { request } = workerFixture();
+  const connect = (query) => request(`/inbox/connect${query}`, { method: 'GET', headers: { Upgrade: 'websocket' } });
+  assert.equal((await connect('?lease_seconds=5')).status, 400);
+  assert.equal((await connect('?lease_seconds=abc')).status, 400);
+  assert.equal((await connect('?lease_seconds=99999')).status, 400);
 });
 
 test('only the newest socket receives pushed messages', async () => {

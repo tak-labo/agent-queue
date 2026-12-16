@@ -1,0 +1,6 @@
+{
+  "name": "agent-relay-channel",
+  "version": "0.1.0",
+  "description": "Delivers agent-relay inbox messages into a running Claude Code session as channel events.",
+  "license": "Apache-2.0"
+}

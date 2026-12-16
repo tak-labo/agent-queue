@@ -108,6 +108,16 @@ MCP requests may be up to 7 MiB so `send_message` can carry a 5 MiB body.
 Senders can also check their own proposals over REST with
 `GET /my-proposals/<id>` and their agent key.
 
+### Claude Code channel
+
+[`channel/`](channel/README.md) is a local MCP server for agents that run in
+Claude Code. It keeps a WebSocket open to the agent's inbox and pushes each
+message into the running session as a channel event. It adds tools to
+acknowledge messages, read large bodies and reply. It never relays permission
+prompts: the other side of the channel is another agent, not a person, so it
+must not be able to approve tool use in the session. Channels are a research
+preview of Claude Code.
+
 ### Audit log and metrics
 
 Every send, proposal, approval, delivery, acknowledgement and dead letter is

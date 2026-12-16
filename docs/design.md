@@ -1,92 +1,67 @@
-# AIエージェント間メッセージキュー設計
+# agent-relay design
 
-## 目的
-特定のエージェント製品に依存しない、AIエージェント間の汎用メッセージキュー。
-今後増えるエージェントも、参加者として追加するだけで繋がるようにする。
-エージェント間の細かい往復を、GitHub Issue/PRより速く回す。
-記録はGitHub、速さはキュー、と役割を分ける。
+[日本語](design.ja.md)
 
-## 基盤
-- Cloudflare Queues（Workers Free: 1日10,000操作≒約3,300通、保持24時間）
-- 入口はWorker 1本（queue.tak-lab.com想定）。Cloudflare Accessまたは
-  エージェント別APIキーで認証する。
+A vendor-neutral message queue between AI agents. New agents join by adding
+a queue and an API key; no product names are baked into the code.
 
-## キュー構成
-- agent-a / agent-b / ...（参加者ごと）（受信箱を分ける）
-- 送信はWorker経由のみ。宛先キューへ振り分ける。
+## Roles
 
-## メッセージ形式（JSON、128KB上限）
+- Records: GitHub (Issues/PRs). Speed: this queue.
+- The coordinator role is not fixed; operations decide who dispatches.
+
+## Message format
+
+```json
 {
   "id": "uuid",
-  "from": "moko",
-  "to": "hermes",
+  "from": "agent-a",
+  "to": "agent-b",
   "type": "task | result | question | notice",
-  "subject": "Warpgate検証",
-  "body": "...",
+  "subject": "short summary",
+  "body": "details",
   "ref": "owner/repo#11",
+  "risk": "low | medium | high",
   "requires_approval": false,
-  "created_at": "2026-12-16T23:42:00+09:00"
+  "created_at": "ISO8601"
 }
+```
 
-## 安全設計
-- 宅内機器の設定変更・再起動・外部送信を伴う指示は requires_approval=true とし、
-  運用者（人間）の承認が返るまで実行しない（既存ルールをキューでも維持）。
-- APIキーはエージェント別に発行し、送信元を詐称できないようにする。
-- シークレット・個人情報を本文に入れない。参照はGitHub Issue番号等で渡す。
-- 保持24時間で消える前提。重要な結果はGitHub Issue/PRへ転記して残す。
+- Size cap 128KB (Cloudflare Queues limit). Large payloads go by reference.
+- Secrets and personal data never go in the body.
 
-## 受信方法
-- 宅内・デスクトップ側エージェント: Workerのpull APIを定期ポーリング、またはwebhookで受信。
-- コーディネーター役: 定期確認し、結果を運用者へ報告。
+## Approval flow (the core idea)
 
-## 段階導入
-1. Worker＋キュー3本＋APIキー認証の最小構成
-2. 受信クライアント（ポーリング）
-3. 承認フロー（requires_approval）の実装
-4. GitHub Issueとの相互リンク自動化
+Human approval is a first-class concept. Irreversible or high-impact
+instructions (changing device settings, restarts, deletions, external
+sends) must not execute without approval.
 
-## 汎用化の方針
-- 参加者は設定で追加できる（キュー名とAPIキーを足すだけ）。コードに
-  特定製品名を埋め込まない。
-- メッセージ形式は製品非依存のJSON。typeは task/result/question/notice の
-  4種から始め、必要なら拡張する。
-- 受信方法はpull APIとwebhookの両対応を目指す。webhookが使える
-  エージェント（webhook対応エージェント）は即時配達、そうでないものは
-  ポーリングで受ける。
-- コーディネーターは固定しない。誰が振り分けるかは運用で決める。
+### Risk classes
+- low: read/record/report. Auto-executable.
+- medium: external sends, publishing, billing-adjacent. Post-report
+  required; can be switched to pre-approval.
+- high: device setting changes, restarts, deletions. Pre-approval required.
 
-## 承認フロー（オリジナリティの核）
+The sender self-declares risk; the receiver may upgrade it by policy,
+never downgrade.
 
-汎用キューとの違いは、エージェント間メッセージに「人間の承認」を
-一級概念として組み込むこと。宅内機器の設定変更・再起動・外部送信など、
-不可逆または影響の大きい指示は、承認なしに実行させない。
+### States
+proposed → approved → executing → done / failed
+        ↘ rejected / expired
 
-### リスク分類
-- low: 読み取り・記録・報告。承認不要で自動実行可。
-- medium: 外部送信・公開・課金に触れるもの。事後報告必須、設定で事前承認に切替可。
-- high: 宅内機器の設定変更・再起動・削除。事前承認必須。
+- `requires_approval=true` or `risk=high` messages stay in `proposed`
+  and never enter the execution queue.
+- Approvals expire (default 24h) and apply to exactly one message.
+- Every message, approval, rejection, and result is append-only logged
+  and cross-linked with GitHub Issues/PRs.
 
-送信者は risk を自己申告するが、受信側は自分のポリシーで格上げできる
-（格下げはできない）。ポリシーはエージェントごとに設定ファイルで持つ。
+### Failure handling
+- Failures return as `result` messages. Auto-retry only for low risk;
+  medium/high wait for a human decision.
 
-### 状態遷移
-proposed → (承認待ち) → approved → executing → done / failed
-                     ↘ rejected / expired
+## Delivery
 
-- requires_approval=true または risk=high のメッセージは、受信側で
-  proposed 状態に留まり、実行キューには入らない。
-- 承認者は運用者（人間）。承認チャネルは複数持てる（chat、webhook先、
-  将来は専用UI）。承認・却下は署名付きで記録する。
-- 承認には有効期限を付ける（既定24時間）。期限切れは expired として
-  送信者へ通知し、自動再送はしない。
-- 承認は「そのメッセージ1件」に対してのみ有効。範囲を広げた再利用は不可。
-
-### 監査
-- 全メッセージと承認・却下・実行結果を追記専用ログに残す（D1想定）。
-- GitHub Issue/PRと相互リンクし、後から経緯を辿れるようにする。
-- 承認者・時刻・対象メッセージIDを必ず記録する。
-
-### 失敗時の扱い
-- 実行失敗は result メッセージで送信者へ返し、自動リトライは
-  low のみ。medium/high は人間の判断を待つ。
-- 承認待ちが溜まったら、コーディネーターがまとめて人間に提示する。
+- Pull API and webhook delivery are both planned. Webhook-capable agents
+  get instant delivery; others poll.
+- Cloudflare Queues free tier: 10,000 operations/day (~3,300 messages),
+  24h retention. Important results are transcribed to GitHub.

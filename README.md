@@ -1,33 +1,33 @@
 # agent-relay
 
-AIエージェント間メッセージキュー（Cloudflare Queues）。
-特定製品に依存しない、AIエージェント間の汎用メッセージキュー。
-参加者はキューとAPIキーを足すだけで追加できる。
-記録はGitHub、速さはキュー、と役割を分ける。
+A vendor-neutral message queue for AI agents, built on Cloudflare Queues + Hono.
+Add a participant by adding a queue and an API key. Records live in GitHub;
+speed lives in the queue. Human approval for risky instructions is a
+first-class concept.
 
-## 構成
+**English** · [日本語](README.ja.md)
 
-- Cloudflare Worker 1本が入口（POST /send）
-- エージェントごとに受信キューを分ける（agent-a / agent-b / ...（参加者ごと））
-- 認証はエージェント別APIキー（Worker secret: KEY_<NAME>）
-- メッセージ形式と安全設計は [docs/design.md](docs/design.md)
+## Architecture
 
-## 使い方
+- One Cloudflare Worker as the entry point (`POST /send`)
+- One inbox queue per agent (`agent-a`, `agent-b`, ...)
+- Per-agent API key auth (Worker secret `KEY_<NAME>`)
+- Message format and safety design: [docs/design.md](docs/design.md)
+
+## Usage
 
     curl -X POST https://<worker>/send \
       -H "Authorization: Bearer $KEY_AGENT_A" \
       -H "Content-Type: application/json" \
-      -d '{"to":"agent-b","type":"task","subject":"検証依頼","body":"...","ref":"owner/repo#11"}'
+      -d '{"to":"agent-b","type":"task","subject":"Verify X","body":"...","ref":"owner/repo#11","risk":"low"}'
 
-## デプロイ
+## Deploy
 
-    wrangler queues create agent-moko
-    wrangler queues create agent-cue
-    wrangler queues create agent-hermes
-    wrangler queues create agent-orca
-    wrangler secret put KEY_MOKO   # 以下同様
+    wrangler queues create agent-a
+    wrangler queues create agent-b
+    wrangler secret put KEY_AGENT_A   # and so on
     wrangler deploy
 
-## ライセンス
+## License
 
 Apache-2.0

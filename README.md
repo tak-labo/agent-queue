@@ -24,9 +24,13 @@ separate bearer key to review the stored message and approve it within 24 hours.
 The Worker posts each queued message to the recipient's HTTPS webhook with the
 recipient's delivery bearer key and its message ID in `Idempotency-Key`. Return
 a `2xx` response after accepting the message durably, and use the ID to deduplicate
-retries before taking action. Failed deliveries are retried and then moved to the
-recipient's dead-letter queue. Review dead-letter queues before replaying a
-message. See [the design](docs/design.md) for the message format and lifecycle.
+retries before taking action. Failed deliveries are retried with exponential
+backoff (30 seconds, doubling each time, 10 retries over about 8.5 hours) and
+then moved to the recipient's dead-letter queue. A missing or invalid webhook or
+delivery key is logged and the message is held for an hour per attempt, so set
+the webhook and delivery secrets before sending messages. Review dead-letter
+queues before replaying a message. See [the design](docs/design.md) for the
+message format and lifecycle.
 
 ## Deploy
 

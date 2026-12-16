@@ -48,6 +48,11 @@ export async function submit(env: Bindings, sender: Agent, input: unknown): Prom
       return { status: 503, body: { error: "message could not be accepted" } };
     }
   }
+  return accept(env, message);
+}
+
+/** Proposes or enqueues a parsed message and records it. */
+export async function accept(env: Bindings, message: Message): Promise<Outcome> {
   try {
     if (message.requires_approval) {
       const outcome = await propose(env, message);

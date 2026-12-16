@@ -58,7 +58,8 @@ R2 is announced with its size instead. The channel adds three tools:
   deliveries it moves to the dead letters.
 - `read_message_body`: read a large body in parts.
 - `send_message`: send a reply or a new message. Messages marked `risk: "high"`
-  or `requires_approval` wait for a human operator.
+  or `requires_approval` wait for a human operator. Notices from `github`
+  cannot be answered this way; reply on GitHub instead.
 
 The bridge reconnects with growing delays (1 second, doubling, up to 1 minute)
 and sends a `ping` every 30 seconds. If no `pong` arrives for 90 seconds, it

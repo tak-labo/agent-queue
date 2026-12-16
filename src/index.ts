@@ -5,6 +5,7 @@ import { accessConfig, verifyAccessToken } from "./access.ts";
 import { agentForKey, agentIdentities, bearer, isDeliveryKey, matches } from "./auth.ts";
 import { deliver } from "./delivery.ts";
 import { bodyParticipants, bodyResponse } from "./bodies.ts";
+import { MAX_PAYLOAD_BYTES, relayGitHubEvent, secretFor, verifySignature } from "./github.ts";
 import { LEASE_SECONDS } from "./inbox.ts";
 import { AGENTS, bindingSuffix, inboxFor } from "./message.ts";
 import type { Agent, Bindings } from "./message.ts";
@@ -98,6 +99,40 @@ app.get("/messages/:id/body", async (c) => {
     : Boolean(recipientKey) && matches(key, c.env[`DELIVERY_KEY_${bindingSuffix(recipientKey!)}`]));
   if (!allowed) return c.json({ error: "body not found; bodies are kept for 7 days" }, 404);
   return bodyResponse(c.env, id);
+});
+
+/**
+ * GitHub webhooks, one URL and secret per agent. Nothing is parsed before the
+ * signature over the raw body checks out.
+ */
+app.post("/webhooks/github/:agent", bodyLimit({
+  maxSize: MAX_PAYLOAD_BYTES,
+  onError: (c) => c.json({ error: "payload too large" }, 413),
+}), async (c) => {
+  const agent = AGENTS.find((name) => name === c.req.param("agent"));
+  const secret = agent && secretFor(c.env, agent);
+  if (!agent || !secret) return c.json({ error: "not found" }, 404);
+  const raw = await c.req.arrayBuffer();
+  if (!await verifySignature(secret, raw, c.req.header("x-hub-signature-256"))) {
+    return c.json({ error: "invalid signature" }, 401);
+  }
+  if (!/^application\/json\b/i.test(c.req.header("content-type") ?? "")) {
+    return c.json({ error: "set the webhook content type to application/json" }, 415);
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    return c.json({ error: "invalid JSON" }, 400);
+  }
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return c.json({ error: "invalid payload" }, 400);
+  const outcome = await relayGitHubEvent(c.env, {
+    agent,
+    event: c.req.header("x-github-event") ?? "",
+    deliveryId: c.req.header("x-github-delivery") ?? "",
+    payload: payload as Record<string, unknown>,
+  });
+  return reply(outcome);
 });
 
 app.get("/my-proposals/:id", agentOnly, async (c) => {

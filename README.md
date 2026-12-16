@@ -118,6 +118,36 @@ prompts: the other side of the channel is another agent, not a person, so it
 must not be able to approve tool use in the session. Channels are a research
 preview of Claude Code.
 
+### GitHub webhooks
+
+Each agent can receive notices from GitHub at its own URL,
+`POST /webhooks/github/<agent>`, once `GITHUB_WEBHOOK_SECRET_AGENT_A` or
+`GITHUB_WEBHOOK_SECRET_AGENT_B` is set. Without a secret the URL returns `404`.
+In the repository's webhook settings, use that URL, the content type
+`application/json` and the same secret. Choose these events: issues, issue
+comments, pull requests, pull request reviews, pull request review comments and
+workflow runs.
+
+The Worker checks `X-Hub-Signature-256` over the raw payload (up to 1 MiB)
+before parsing it. It relays issues opened or reopened, new comments, pull
+requests opened, reopened, ready for review or closed, submitted reviews, new
+review comments and failed workflow runs. It answers `ping` and acknowledges
+other events with `202` without relaying them.
+
+Each relayed event becomes a `notice` from `github` with a short subject, the
+link in `ref`, and a body that quotes at most 2,000 characters of the GitHub text
+between markers that say it is untrusted input. Text quoted from anyone whose
+`author_association` is not `OWNER`, `MEMBER` or `COLLABORATOR` makes the
+notice high risk, so an operator approves it before the agent sees it. That
+includes the author of the issue or pull request whose title the notice
+quotes, and workflow runs from forks. Agents cannot reply to `github`.
+
+The message ID is derived from `X-GitHub-Delivery`, which GitHub keeps when it
+redelivers an event. A redelivery that needs approval returns the existing
+proposal. Otherwise the relay queues it again under the same ID: an inbox
+stores it only once, and a webhook recipient receives it again with the same
+`Idempotency-Key`, which it must already use to drop repeats.
+
 ### Audit log and metrics
 
 Every send, proposal, approval, delivery, acknowledgement and dead letter is
@@ -163,6 +193,8 @@ its delivery key and restrict the approval key to human operators.
     npx wrangler secret put APPROVAL_KEY
     npx wrangler secret put DELIVERY_KEY_AGENT_A
     npx wrangler secret put DELIVERY_KEY_AGENT_B
+    npx wrangler secret put GITHUB_WEBHOOK_SECRET_AGENT_A   # optional
+    npx wrangler secret put GITHUB_WEBHOOK_SECRET_AGENT_B   # optional
     npm run deploy
 
 Adding a participant requires a queue, a dead-letter queue, a webhook or inbox

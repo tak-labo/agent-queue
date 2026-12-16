@@ -1,12 +1,15 @@
 export const AGENTS = ["agent-a", "agent-b"] as const;
 export type Agent = typeof AGENTS[number];
+/** Senders that are not agents: external services relayed through a webhook. */
+export const SERVICES = ["github"] as const;
+export type Sender = Agent | typeof SERVICES[number];
 
 const TYPES = ["task", "result", "question", "notice"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 
 export interface Message {
   id: string;
-  from: Agent;
+  from: Sender;
   to: Agent;
   type: typeof TYPES[number];
   subject: string;
@@ -30,6 +33,8 @@ export interface Bindings {
   DELIVERY_KEY_AGENT_B?: string;
   DELIVERY_MODE_AGENT_A?: string;
   DELIVERY_MODE_AGENT_B?: string;
+  GITHUB_WEBHOOK_SECRET_AGENT_A?: string;
+  GITHUB_WEBHOOK_SECRET_AGENT_B?: string;
   Q_AGENT_A: Queue<Message>;
   Q_AGENT_B: Queue<Message>;
   APPROVALS: DurableObjectNamespace;

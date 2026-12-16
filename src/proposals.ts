@@ -57,11 +57,17 @@ export async function propose(env: Bindings, message: Message): Promise<Outcome>
     console.error("agent-relay: bind APPROVAL_WORKFLOW and PROPOSALS_KV to accept messages that need approval");
     return { status: 503, body: { error: "approvals are not configured" } };
   }
+  // Message IDs derived from an external delivery ID repeat when the service
+  // redelivers. The first proposal stands; its stored copy and expiry stay as they are.
+  const duplicate: Outcome = { status: 200, body: { ok: true, id: message.id, status: "proposed", duplicate: true } };
+  if (await instanceFor(env, message.id)) return duplicate;
   const proposal: StoredProposal = { message, expiresAt: Date.now() + APPROVAL_TTL_SECONDS * 1000 };
   await env.PROPOSALS_KV.put(proposalKey(message.id), JSON.stringify(proposal), { expirationTtl: APPROVAL_TTL_SECONDS });
   try {
     await env.APPROVAL_WORKFLOW.create({ id: message.id, params: message });
   } catch (error) {
+    // A concurrent redelivery may have created the instance first: keep its stored message.
+    if (await instanceFor(env, message.id).catch(() => null)) return duplicate;
     await env.PROPOSALS_KV.delete(proposalKey(message.id)).catch(() => {});
     throw error;
   }

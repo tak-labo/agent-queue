@@ -27,7 +27,8 @@ the operator.
 }
 ```
 
-The Worker sets the ID, sender and timestamp. Callers may omit `body`, `ref`,
+The Worker sets the ID, sender and timestamp. The sender is an agent, or
+`github` for notices relayed from GitHub webhooks. Callers may omit `body`, `ref`,
 `risk` and `requires_approval`; risk defaults to low. A supplied risk must be one
 of the listed values, and a supplied approval flag must be a boolean. The API
 accepts request bodies up to 7 MiB. A serialized message must fit in 127,000
@@ -101,6 +102,19 @@ WebSocket and asks for one-hour leases. It announces each message once and
 acknowledges it only when the session calls `ack_message` after handling it.
 The channel omits the permission-relay capability, because its counterpart is
 another agent and must not approve tool use.
+
+## External services
+
+External services reach an agent through a webhook URL of their own. GitHub
+deliveries are verified with HMAC-SHA256 over the raw payload, using a secret
+per agent, before anything is parsed. A fixed set of events becomes notices from
+`github`. The relay does not trust text written on GitHub: it quotes a bounded
+excerpt between markers, and text from anyone who is not an owner, member or
+collaborator of the repository makes the notice high risk, so it waits for
+operator approval like any other high-risk message. Message IDs are derived
+from the delivery ID, so a redelivery repeats the ID and recipients drop it as
+they drop any repeated ID. The relay stores no delivery IDs of its own and has
+no scheduled work: GitHub keeps failed deliveries for redelivery.
 
 ## Audit
 

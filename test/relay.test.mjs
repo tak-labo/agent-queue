@@ -129,6 +129,14 @@ test('authentication requires a Bearer credential and keeps the approver separat
   assert.equal((await request(env, `/proposals/${id}/approve`)).status, 401);
 });
 
+test('keys may contain any non-space characters', async () => {
+  const { env } = fixture();
+  env.KEY_AGENT_A = 'k3y!abc#123';
+  const body = { to: 'agent-b', type: 'task', subject: 'Review status report', risk: 'low' };
+  assert.equal((await request(env, '/send', { key: 'k3y!abc#123', body })).status, 200);
+  assert.equal((await request(env, '/send', { auth: 'Bearer k3y!abc #123' })).status, 401);
+});
+
 test('a reused delivery credential cannot send messages or approve proposals', async () => {
   const { env } = fixture();
   const id = '12345678-1234-4234-8234-123456789abc';
@@ -138,11 +146,12 @@ test('a reused delivery credential cannot send messages or approve proposals', a
   assert.equal((await send(env)).status, 401);
 });
 
-function batch(events, fields = {}) {
+function batch(events, fields = {}, attempts = 1) {
   return { queue: "agent-b", messages: [{
     body: { id: 'message-id', to: 'agent-b', subject: 'Status report', requires_approval: false, ...fields },
+    attempts,
     ack: () => events.push('ack'),
-    retry: () => events.push('retry'),
+    retry: (options) => events.push(`retry:${options?.delaySeconds}`),
   }] };
 }
 
@@ -171,7 +180,18 @@ test('temporary webhook failures leave the message eligible for retry', async (t
   const events = [];
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
   await relay.default.queue(batch(events), deliveryEnv);
-  assert.deepEqual(events, ['retry']);
+  assert.deepEqual(events, ['retry:30']);
+});
+
+test('repeated webhook failures back off exponentially up to the queue limit', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('network down'); });
+  const delays = [];
+  for (const attempts of [1, 2, 3, 6, 20]) {
+    const events = [];
+    await relay.default.queue(batch(events, {}, attempts), deliveryEnv);
+    delays.push(events[0]);
+  }
+  assert.deepEqual(delays, ['retry:30', 'retry:60', 'retry:120', 'retry:960', 'retry:43200']);
 });
 
 test('a webhook redirect is retried without following the location', async (t) => {
@@ -180,24 +200,36 @@ test('a webhook redirect is retried without following the location', async (t) =
   await relay.default.queue(batch(events), deliveryEnv);
   assert.equal(deliver.mock.callCount(), 1);
   assert.equal(deliver.mock.calls[0].arguments[1].redirect, 'manual');
-  assert.deepEqual(events, ['retry']);
+  assert.deepEqual(events, ['retry:30']);
 });
 
 test('the queue handler requires approval metadata for marked messages', async (t) => {
   const events = [];
+  const log = t.mock.method(console, 'error', () => {});
   const deliver = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
   await relay.default.queue(batch(events, { requires_approval: true }), deliveryEnv);
   assert.equal(deliver.mock.callCount(), 0);
-  assert.deepEqual(events, ['retry']);
+  assert.deepEqual(events, ['retry:3600']);
+  assert.match(log.mock.calls[0].arguments[0], /approval is required/);
 });
 
-test('the queue handler only accepts configured HTTPS endpoints', async (t) => {
-  const events = [];
-  const deliver = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
-  await relay.default.queue(batch(events), { ...deliveryEnv, WEBHOOK_AGENT_B: 'http://agent-b.example' });
-  assert.equal(deliver.mock.callCount(), 0);
-  assert.deepEqual(events, ['retry']);
-});
+for (const [name, env, reason] of [
+  ['an HTTP endpoint', { ...deliveryEnv, WEBHOOK_AGENT_B: 'http://agent-b.example' }, /must use HTTPS/],
+  ['a missing endpoint', { DELIVERY_KEY_AGENT_B: deliveryKey }, /WEBHOOK_AGENT_B is not set/],
+  ['an invalid endpoint', { ...deliveryEnv, WEBHOOK_AGENT_B: 'not a url' }, /not a valid URL/],
+  ['a missing delivery key', { WEBHOOK_AGENT_B: deliveryEnv.WEBHOOK_AGENT_B }, /DELIVERY_KEY_AGENT_B is not set/],
+]) {
+  test(`the queue handler logs and holds messages for ${name}`, async (t) => {
+    const events = [];
+    const log = t.mock.method(console, 'error', () => {});
+    const deliver = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+    await relay.default.queue(batch(events), env);
+    assert.equal(deliver.mock.callCount(), 0);
+    assert.deepEqual(events, ['retry:3600']);
+    assert.match(log.mock.calls[0].arguments[0], reason);
+    assert.doesNotMatch(log.mock.calls[0].arguments[0], new RegExp(deliveryKey));
+  });
+}
 
 test('documented queues cover every queue in the public deploy configuration', async () => {
   const [config, readme] = await Promise.all([

@@ -11,7 +11,7 @@ const app = new Hono<{ Bindings: Bindings; Variables: { sender: Agent } }>();
 const PROPOSAL_ID = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 function bearer(header?: string): string {
-  return /^Bearer ([a-z\d._~+/-]+=*)$/i.exec(header ?? "")?.[1] ?? "";
+  return /^Bearer (\S+)$/i.exec(header ?? "")?.[1] ?? "";
 }
 
 function matches(key: string, expected?: string): boolean {

@@ -57,8 +57,11 @@ delivery keys. Redirects are disallowed. The consumer acknowledges queue entries
 only after a successful webhook response. Cloudflare can deliver the same ID
 more than once. Recipients must deduplicate by `Idempotency-Key` before processing
 and acknowledge receipt only after accepting messages durably. Retry applies to
-transport; the recipient determines whether and how to retry execution. Messages
-that exhaust transport retries go to a dead-letter queue for operator review.
+transport; the recipient determines whether and how to retry execution. Failed
+webhook calls back off exponentially from 30 seconds, for 10 retries. Messages that
+cannot be delivered until an operator acts, such as those with a missing webhook,
+are logged and retried hourly. Messages that exhaust transport retries go to a
+dead-letter queue for operator review.
 
 Pull delivery, a rejection endpoint, execution-state tracking, and automated
 append-only audit records and record-store links are future work.

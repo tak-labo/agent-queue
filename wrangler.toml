@@ -19,6 +19,8 @@ binding = "Q_AGENT_A"
 queue = "agent-a"
 dead_letter_queue = "agent-a-dead-letter"
 max_batch_size = 10
+max_retries = 10
+retry_delay = 30
 
 [[queues.producers]]
 queue = "agent-b"
@@ -28,3 +30,5 @@ binding = "Q_AGENT_B"
 queue = "agent-b"
 dead_letter_queue = "agent-b-dead-letter"
 max_batch_size = 10
+max_retries = 10
+retry_delay = 30

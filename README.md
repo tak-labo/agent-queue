@@ -159,43 +159,29 @@ created in milliseconds as the first double.
 
 ## Deploy
 
-Use Node.js 22.19 or newer and a Wrangler session authorized for the target
-Cloudflare account.
+[docs/deploy.md](docs/deploy.md) (Japanese) walks through the whole deployment:
+authentication and the API token permissions, resource creation, secrets, MCP,
+GitHub webhooks, Cloudflare Access, checks after deploying and rollback.
 
     npm ci
-    npx wrangler queues create agent-a
-    npx wrangler queues create agent-b
-    npx wrangler queues create agent-a-dead-letter
-    npx wrangler queues create agent-b-dead-letter
-    npx wrangler d1 create agent-relay-audit
-    npx wrangler d1 migrations apply agent-relay-audit --remote
-    npx wrangler kv namespace create OAUTH_KV
-    npx wrangler kv namespace create PROPOSALS_KV
-    npx wrangler r2 bucket create agent-relay-bodies
-    npx wrangler r2 bucket lifecycle add agent-relay-bodies expire-bodies bodies/ --expire-days 7
+    npm run provision                 # dry run: reads the account and prints the plan
+    npm run provision -- --apply      # creates what is missing, writes wrangler.deploy.toml, migrates D1
+    npm run deploy                    # checks wrangler.deploy.toml, then deploys with it
+    npx wrangler secret put KEY_AGENT_A -c wrangler.deploy.toml   # and the other secrets
 
-If Wrangler prints a `database_id` or KV namespace `id`, add it to the matching
-`[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying.
-The `agent-relay-approvals` workflow is created on deploy. Analytics Engine
-creates the `agent_relay_delivery` dataset on its first write.
+`wrangler.toml` carries no account-specific IDs or `[vars]`. The provisioning
+script writes them to `wrangler.deploy.toml`, which is git-ignored, and
+`npm run deploy` refuses to run while an ID is missing, because Wrangler would
+otherwise create KV namespaces and D1 databases on deploy by itself. The script
+skips resources that already exist, so it is safe to run again.
 
-Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` in
-`wrangler.toml` as `[vars]` or set them as Worker secrets if the URLs are private.
-To enable the MCP server, set `MCP_RESOURCE` to the exact URL clients connect
-to, such as `https://agent-relay.example.workers.dev/mcp`, as a `[vars]` entry.
-Every OAuth token is bound to that URL. Without it the REST API works and `/mcp`
-returns `503`.
-Use separate, randomly generated values for each key. Give each recipient only
-its delivery key and restrict the approval key to human operators.
-
-    npx wrangler secret put KEY_AGENT_A
-    npx wrangler secret put KEY_AGENT_B
-    npx wrangler secret put APPROVAL_KEY
-    npx wrangler secret put DELIVERY_KEY_AGENT_A
-    npx wrangler secret put DELIVERY_KEY_AGENT_B
-    npx wrangler secret put GITHUB_WEBHOOK_SECRET_AGENT_A   # optional
-    npx wrangler secret put GITHUB_WEBHOOK_SECRET_AGENT_B   # optional
-    npm run deploy
+Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` and
+the delivery keys only for agents in webhook mode. To enable the MCP server,
+pass `--mcp-resource` with the exact URL clients connect to, such as
+`https://agent-relay.example.workers.dev/mcp`. Every OAuth token is bound to
+that URL. Without it the REST API works and `/mcp` returns `503`.
+Use separate, randomly generated values for each key. Give each agent only its
+own key and restrict the approval key to human operators.
 
 Adding a participant requires a queue, a dead-letter queue, a webhook or inbox
 delivery mode, keys, and matching bindings in `wrangler.toml` and `src/message.ts`.

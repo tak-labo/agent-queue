@@ -3,6 +3,16 @@ main = "src/worker.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 
+# Production deploys use wrangler.deploy.toml, which scripts/provision.mjs
+# generates from this file with the account's resource IDs and [vars].
+# Keep account-specific IDs and [vars] out of this file: the repository is public.
+# See docs/deploy.md.
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+
 [[durable_objects.bindings]]
 name = "APPROVALS"
 class_name = "Approval"
@@ -19,6 +29,7 @@ new_sqlite_classes = ["Approval"]
 tag = "v2"
 new_sqlite_classes = ["Inbox"]
 
+# database_id is added in wrangler.deploy.toml.
 [[d1_databases]]
 binding = "AUDIT"
 database_name = "agent-relay-audit"
@@ -35,6 +46,7 @@ binding = "APPROVAL_WORKFLOW"
 class_name = "ApprovalWorkflow"
 
 # Proposed messages for operator review, expiring with the 24-hour window.
+# KV ids are added in wrangler.deploy.toml.
 [[kv_namespaces]]
 binding = "PROPOSALS_KV"
 

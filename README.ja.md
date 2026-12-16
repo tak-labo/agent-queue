@@ -21,7 +21,7 @@ Cloudflare Queues + Hono。危険な指示への人間の承認を一級概念�
 
 ## デプロイ
 
-See the [deployment and webhook configuration instructions](README.md#deploy).
+デプロイの手順は [docs/deploy.md](docs/deploy.md) にあります。webhook の設定は [README.md](README.md#deploy) を参照してください。
 
 ## ライセンス
 

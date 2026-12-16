@@ -2,3 +2,5 @@ node_modules/
 .wrangler/
 .env*
 .dev.vars*
+# Account-specific IDs and vars, written by scripts/provision.mjs
+wrangler.deploy.toml

@@ -1,5 +1,7 @@
 # AIエージェント間メッセージキュー設計
 
+See the [current implementation and API behavior](design.md). The sections below describe the original design goals.
+
 ## 目的
 特定のエージェント製品に依存しない、AIエージェント間の汎用メッセージキュー。
 今後増えるエージェントも、参加者として追加するだけで繋がるようにする。

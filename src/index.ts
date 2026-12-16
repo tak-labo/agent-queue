@@ -1,60 +1,85 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { deliver } from "./delivery.ts";
+import { AGENTS, bindingSuffix, enqueue, fitsInQueue, parseMessage } from "./message.ts";
+import type { Agent, Bindings } from "./message.ts";
 
-// agent-relay: AIエージェント間メッセージキュー（Hono + Cloudflare Queues）
-// POST /send  {to, type, subject, body, ref, risk, requires_approval}
-// 認証: Authorization: Bearer <agent API key>（secret: KEY_<NAME>）
+export { Approval } from "./approval.ts";
 
-type Bindings = { [key: string]: unknown };
+const app = new Hono<{ Bindings: Bindings; Variables: { sender: Agent } }>();
+const PROPOSAL_ID = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
-// 参加者はここに追加する（キューbindingとKEY_<NAME> secretを対で用意）
-const QUEUES: Record<string, string> = {
-  "agent-a": "Q_AGENT_A",
-  "agent-b": "Q_AGENT_B",
-};
-const TYPES = new Set(["task", "result", "question", "notice"]);
-const RISKS = new Set(["low", "medium", "high"]);
-
-const app = new Hono<{ Bindings: Bindings }>();
-
-function sender(env: Bindings, auth: string | undefined): string | null {
-  const key = (auth || "").replace(/^Bearer /, "");
-  if (!key) return null;
-  for (const name of Object.keys(QUEUES)) {
-    if (env[`KEY_${name.toUpperCase().replace(/-/g, "_")}`] === key) return name;
-  }
-  return null;
+function bearer(header?: string): string {
+  return /^Bearer ([a-z\d._~+/-]+=*)$/i.exec(header ?? "")?.[1] ?? "";
 }
 
-app.post("/send", async (c) => {
-  const from = sender(c.env, c.req.header("authorization"));
-  if (!from) return c.json({ error: "unauthorized" }, 401);
-  const msg = await c.req.json().catch(() => null);
-  if (!msg || !QUEUES[msg.to] || !TYPES.has(msg.type) || !msg.subject) {
-    return c.json({ error: "invalid message" }, 400);
+function matches(key: string, expected?: string): boolean {
+  if (!key || !expected) return false;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(key), digest(expected));
+}
+
+function agentIdentities(env: Bindings, key: string) {
+  return AGENTS.filter((agent) => matches(key, env[`KEY_${bindingSuffix(agent)}`]));
+}
+
+function isDeliveryKey(env: Bindings, key: string): boolean {
+  return AGENTS.some((agent) => matches(key, env[`DELIVERY_KEY_${bindingSuffix(agent)}`]));
+}
+
+app.post("/send", async (c, next) => {
+  const key = bearer(c.req.header("authorization"));
+  const identities = agentIdentities(c.env, key);
+  if (identities.length !== 1 || matches(key, c.env.APPROVAL_KEY) || isDeliveryKey(c.env, key)) {
+    return c.json({ error: "unauthorized" }, 401);
   }
-  const risk = RISKS.has(msg.risk) ? msg.risk : "low";
-  const envelope = {
-    id: crypto.randomUUID(),
-    from,
-    to: msg.to,
-    type: msg.type,
-    subject: String(msg.subject).slice(0, 200),
-    body: String(msg.body || "").slice(0, 100_000),
-    ref: msg.ref || null,
-    risk,
-    requires_approval: Boolean(msg.requires_approval) || risk === "high",
-    created_at: new Date().toISOString(),
-  };
-  await (c.env[QUEUES[msg.to]] as Queue).send(envelope);
-  return c.json({ ok: true, id: envelope.id });
+  c.set("sender", identities[0]);
+  await next();
+}, bodyLimit({
+  maxSize: 160_000,
+  onError: (c) => c.json({ error: "request too large" }, 413),
+}), async (c) => {
+  const input: unknown = await c.req.json().catch(() => null);
+  const message = parseMessage(input, c.get("sender"));
+  if (!message) return c.json({ error: "invalid message" }, 400);
+  if (!fitsInQueue(message)) return c.json({ error: "message too large" }, 413);
+
+  try {
+    if (message.requires_approval) {
+      const proposal = c.env.APPROVALS.get(c.env.APPROVALS.idFromName(message.id));
+      return await proposal.fetch("https://approval.internal/", {
+        method: "PUT",
+        body: JSON.stringify(message),
+      });
+    }
+    await enqueue(c.env, message);
+    return c.json({ ok: true, id: message.id });
+  } catch {
+    return c.json({ error: "message could not be accepted" }, 503);
+  }
 });
 
-export default {
-  fetch: app.fetch,
-  async queue(batch: MessageBatch) {
-    for (const m of batch.messages) {
-      console.log(JSON.stringify(m.body));
-      m.ack();
-    }
-  },
-};
+app.use("/proposals/*", async (c, next) => {
+  const key = bearer(c.req.header("authorization"));
+  if (!matches(key, c.env.APPROVAL_KEY) || agentIdentities(c.env, key).length || isDeliveryKey(c.env, key)) {
+    return c.json({ error: "unauthorized" }, 401);
+  }
+  await next();
+  c.header("Cache-Control", "no-store");
+});
+
+app.get("/proposals/:id", (c) => lookup(c.env, c.req.param("id"), "GET"));
+app.post("/proposals/:id/approve", (c) => lookup(c.env, c.req.param("id"), "POST"));
+
+async function lookup(env: Bindings, id: string, method: "GET" | "POST"): Promise<Response> {
+  if (!PROPOSAL_ID.test(id)) return Response.json({ error: "proposal not found" }, { status: 404 });
+  try {
+    const proposal = env.APPROVALS.get(env.APPROVALS.idFromName(id));
+    return await proposal.fetch("https://approval.internal/", { method });
+  } catch {
+    return Response.json({ error: "proposal unavailable" }, { status: 503 });
+  }
+}
+
+export default { fetch: app.fetch, queue: deliver };

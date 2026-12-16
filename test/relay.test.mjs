@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import * as relay from '../src/index.ts';
+
+const agentKey = 'test-agent-a';
+const approvalKey = 'test-approver';
+const deliveryKey = 'test-delivery-b';
+
+function fixture() {
+  const queued = [];
+  const objects = new Map();
+  const env = {
+    KEY_AGENT_A: agentKey,
+    APPROVAL_KEY: approvalKey,
+    Q_AGENT_B: { send: async (message) => { queued.push(message); } },
+    APPROVALS: {
+      idFromName: (name) => name,
+      get(id) {
+        if (!objects.has(id)) {
+          const data = new Map();
+          const state = { storage: {
+            get: async (key) => data.get(key),
+            put: async (key, value) => { data.set(key, value); },
+            setAlarm: async () => {},
+            deleteAll: async () => { data.clear(); },
+          } };
+          objects.set(id, new relay.Approval(state, env));
+        }
+        return { fetch: (url, init) => objects.get(id).fetch(new Request(url, init)) };
+      },
+    },
+  };
+  return { env, queued };
+}
+
+function request(env, path, { key = agentKey, auth = `Bearer ${key}`, body, method = 'POST' } = {}) {
+  return relay.default.fetch(new Request(`https://relay.example${path}`, {
+    method,
+    headers: { Authorization: auth, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), env);
+}
+
+function send(env, fields = {}) {
+  return request(env, '/send', {
+    body: { to: 'agent-b', type: 'task', subject: 'Review status report', risk: 'low', ...fields },
+  });
+}
+
+test('ordinary messages keep the existing success response and reach the queue', async () => {
+  const { env, queued } = fixture();
+  const response = await send(env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, id: queued[0].id });
+  assert.equal(queued[0].from, 'agent-a');
+});
+
+for (const fields of [{ risk: 'high' }, { requires_approval: true }]) {
+  test(`messages marked ${JSON.stringify(fields)} await one authorized approval`, async () => {
+    const { env, queued } = fixture();
+    const response = await send(env, fields);
+    assert.equal(response.status, 202);
+    const { id, status } = await response.json();
+    assert.equal(status, 'proposed');
+    assert.equal(queued.length, 0);
+
+    assert.equal((await request(env, `/proposals/${id}/approve`)).status, 401);
+    const proposal = await request(env, `/proposals/${id}`, { key: approvalKey, method: 'GET' });
+    assert.equal(proposal.headers.get('Cache-Control'), 'no-store');
+    assert.equal((await proposal.json()).message.subject, 'Review status report');
+    const approve = () => request(env, `/proposals/${id}/approve`, { key: approvalKey });
+    const results = await Promise.all([approve(), approve()]);
+    assert.deepEqual(results.map((result) => result.status), [200, 200]);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].id, id);
+    assert.equal(queued[0].requires_approval, true);
+    assert.ok(queued[0].approved_at);
+    assert.equal((await approve()).status, 200);
+    assert.equal(queued.length, 1);
+  });
+}
+
+test('a temporary queue failure can be retried with the same proposal', async () => {
+  const { env, queued } = fixture();
+  const response = await send(env, { risk: 'high' });
+  assert.equal(response.status, 202);
+  const { id } = await response.json();
+  const queue = env.Q_AGENT_B;
+  env.Q_AGENT_B = { send: async () => { throw new Error('queue unavailable'); } };
+  const approve = () => request(env, `/proposals/${id}/approve`, { key: approvalKey });
+  assert.equal((await approve()).status, 503);
+  env.Q_AGENT_B = queue;
+  assert.equal((await approve()).status, 200);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].id, id);
+});
+
+test('an expired proposal cannot enter the queue', async (t) => {
+  t.mock.method(Date, 'now', () => 10);
+  const { env, queued } = fixture();
+  const response = await send(env, { risk: 'high' });
+  assert.equal(response.status, 202);
+  const { id } = await response.json();
+  t.mock.method(Date, 'now', () => 10 + 24 * 60 * 60 * 1000);
+  assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 410);
+  assert.equal(queued.length, 0);
+});
+
+test('an oversized serialized message is rejected before reaching the queue', async () => {
+  const { env, queued } = fixture();
+  assert.equal((await send(env, { body: 'あ'.repeat(50_000) })).status, 413);
+  assert.equal(queued.length, 0);
+});
+
+test('malformed risk or approval fields are rejected', async () => {
+  const { env, queued } = fixture();
+  assert.equal((await send(env, { risk: 'unknown' })).status, 400);
+  assert.equal((await send(env, { requires_approval: 'false' })).status, 400);
+  assert.equal(queued.length, 0);
+});
+
+test('authentication requires a Bearer credential and keeps the approver separate', async () => {
+  const { env } = fixture();
+  assert.equal((await request(env, '/send', { auth: agentKey })).status, 401);
+  assert.equal((await request(env, '/send', { key: approvalKey })).status, 401);
+  env.APPROVAL_KEY = agentKey;
+  const id = '12345678-1234-4234-8234-123456789abc';
+  assert.equal((await request(env, `/proposals/${id}/approve`)).status, 401);
+});
+
+test('a reused delivery credential cannot send messages or approve proposals', async () => {
+  const { env } = fixture();
+  const id = '12345678-1234-4234-8234-123456789abc';
+  env.DELIVERY_KEY_AGENT_B = approvalKey;
+  assert.equal((await request(env, `/proposals/${id}/approve`, { key: approvalKey })).status, 401);
+  env.DELIVERY_KEY_AGENT_B = agentKey;
+  assert.equal((await send(env)).status, 401);
+});
+
+function batch(events, fields = {}) {
+  return { queue: "agent-b", messages: [{
+    body: { id: 'message-id', to: 'agent-b', subject: 'Status report', requires_approval: false, ...fields },
+    ack: () => events.push('ack'),
+    retry: () => events.push('retry'),
+  }] };
+}
+
+const deliveryEnv = {
+  WEBHOOK_AGENT_B: 'https://agent-b.example/receive',
+  DELIVERY_KEY_AGENT_B: deliveryKey,
+};
+
+test('the queue handler acknowledges only after successful webhook delivery', async (t) => {
+  const events = [];
+  const deliver = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    events.push('deliver');
+    assert.equal(String(url), deliveryEnv.WEBHOOK_AGENT_B);
+    assert.equal(options.headers.Authorization, `Bearer ${deliveryKey}`);
+    assert.equal(options.headers['Idempotency-Key'], 'message-id');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(JSON.parse(options.body).subject, 'Status report');
+    return new Response(null, { status: 204 });
+  });
+  await relay.default.queue(batch(events), deliveryEnv);
+  assert.equal(deliver.mock.callCount(), 1);
+  assert.deepEqual(events, ['deliver', 'ack']);
+});
+
+test('temporary webhook failures leave the message eligible for retry', async (t) => {
+  const events = [];
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  await relay.default.queue(batch(events), deliveryEnv);
+  assert.deepEqual(events, ['retry']);
+});
+
+test('a webhook redirect is retried without following the location', async (t) => {
+  const events = [];
+  const deliver = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://other.example'));
+  await relay.default.queue(batch(events), deliveryEnv);
+  assert.equal(deliver.mock.callCount(), 1);
+  assert.equal(deliver.mock.calls[0].arguments[1].redirect, 'manual');
+  assert.deepEqual(events, ['retry']);
+});
+
+test('the queue handler requires approval metadata for marked messages', async (t) => {
+  const events = [];
+  const deliver = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+  await relay.default.queue(batch(events, { requires_approval: true }), deliveryEnv);
+  assert.equal(deliver.mock.callCount(), 0);
+  assert.deepEqual(events, ['retry']);
+});
+
+test('the queue handler only accepts configured HTTPS endpoints', async (t) => {
+  const events = [];
+  const deliver = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+  await relay.default.queue(batch(events), { ...deliveryEnv, WEBHOOK_AGENT_B: 'http://agent-b.example' });
+  assert.equal(deliver.mock.callCount(), 0);
+  assert.deepEqual(events, ['retry']);
+});
+
+test('documented queues cover every queue in the public deploy configuration', async () => {
+  const [config, readme] = await Promise.all([
+    readFile(new URL('../wrangler.toml', import.meta.url), 'utf8'),
+    readFile(new URL('../README.md', import.meta.url), 'utf8'),
+  ]);
+  const configured = new Set([...config.matchAll(/^(?:queue|dead_letter_queue) = "([^"]+)"$/gm)].map((match) => match[1]));
+  const documented = new Set([...readme.matchAll(/wrangler queues create ([\w-]+)/g)].map((match) => match[1]));
+  assert.deepEqual(configured, documented);
+});

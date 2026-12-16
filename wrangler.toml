@@ -1,15 +1,42 @@
 name = "agent-relay"
-main = "src/index.ts"
+main = "src/worker.ts"
 compatibility_date = "2026-12-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 
 [[durable_objects.bindings]]
 name = "APPROVALS"
 class_name = "Approval"
 
+[[durable_objects.bindings]]
+name = "INBOXES"
+class_name = "Inbox"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Approval"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Inbox"]
+
+[[d1_databases]]
+binding = "AUDIT"
+database_name = "agent-relay-audit"
+migrations_dir = "migrations"
+
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "agent_relay_delivery"
+
+# OAuth grants and tokens for the MCP server. Set MCP_RESOURCE to enable it.
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+
+# Limits agent-key attempts on the OAuth consent page per client IP.
+[[ratelimits]]
+name = "AUTH_LIMITER"
+namespace_id = "4101"
+simple = { limit = 10, period = 60 }
 
 [[queues.producers]]
 queue = "agent-a"

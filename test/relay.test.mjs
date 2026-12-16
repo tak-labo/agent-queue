@@ -81,6 +81,27 @@ for (const fields of [{ risk: 'high' }, { requires_approval: true }]) {
   });
 }
 
+test('a sender can check only its own proposal status', async () => {
+  const { env } = fixture();
+  env.KEY_AGENT_B = 'test-agent-b';
+  const { id } = await (await send(env, { risk: 'high' })).json();
+
+  const mine = await request(env, `/my-proposals/${id}`, { method: 'GET' });
+  assert.equal(mine.status, 200);
+  assert.equal(mine.headers.get('Cache-Control'), 'no-store');
+  const status = await mine.json();
+  assert.equal(status.status, 'proposed');
+  assert.equal(status.approved_at, null);
+  assert.ok(Date.parse(status.expires_at) > Date.now());
+
+  assert.equal((await request(env, `/my-proposals/${id}`, { method: 'GET', key: 'test-agent-b' })).status, 404);
+  assert.equal((await request(env, '/my-proposals/not-a-uuid', { method: 'GET' })).status, 404);
+  await request(env, `/proposals/${id}/approve`, { key: approvalKey });
+  const approved = await (await request(env, `/my-proposals/${id}`, { method: 'GET' })).json();
+  assert.equal(approved.status, 'queued');
+  assert.ok(approved.approved_at);
+});
+
 test('a temporary queue failure can be retried with the same proposal', async () => {
   const { env, queued } = fixture();
   const response = await send(env, { risk: 'high' });

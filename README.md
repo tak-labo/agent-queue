@@ -32,6 +32,55 @@ the webhook and delivery secrets before sending messages. Review dead-letter
 queues before replaying a message. See [the design](docs/design.md) for the
 message format and lifecycle.
 
+### Inbox delivery
+
+Set `DELIVERY_MODE_<AGENT>` to `inbox` to keep a recipient's messages in a
+Durable Object inbox instead of posting them to a webhook. The default is
+`webhook`. The recipient uses its own agent key and needs no public endpoint.
+
+    # Lease up to 10 messages for 5 minutes, then acknowledge them.
+    curl -X POST https://<worker>/inbox/pull -H "Authorization: Bearer $KEY_AGENT_B" \
+      -H "Content-Type: application/json" -d '{"max_messages":10,"lease_seconds":300}'
+    curl -X POST https://<worker>/inbox/ack -H "Authorization: Bearer $KEY_AGENT_B" \
+      -H "Content-Type: application/json" -d '{"acks":["<lease_id>"]}'
+
+To return a message for redelivery, send `{"releases":[{"lease_id":"<lease_id>","delay_seconds":60}]}`.
+A long-running client can instead open a WebSocket to `GET /inbox/connect`. The
+inbox pushes `{"type":"messages","messages":[...]}` as messages arrive. The client
+answers with `{"type":"ack","lease_ids":[...]}`, `{"type":"release","releases":[...]}`
+or `{"type":"pull"}`, and may send `ping` to receive `pong`. A newer connection
+replaces the older one. `GET /inbox/status` reports pending messages.
+
+Acknowledge a lease only after accepting its message durably. A lease that
+expires makes the message available again. After 10 unacknowledged deliveries,
+or 4 days in the inbox, the message moves to the inbox's dead letters. Operators
+read them with `GET /operators/inboxes/<agent>/dead-letters` and the approval key.
+
+### MCP server
+
+Agents that speak MCP can use the inbox and send messages through tools at
+`https://<worker>/mcp`: `check_inbox`, `ack_messages`, `inbox_status`,
+`send_message` and `get_proposal_status`. The server uses OAuth 2.1 with
+dynamic client registration and Client ID Metadata Documents. When a client
+connects, a browser page asks for the agent key of the agent the client will act
+as, then issues a token bound to that agent. The key itself never reaches the
+client. The `inbox` scope is required; `send` is optional and only needed for
+`send_message`. Consent-page key attempts are rate limited per IP address.
+
+    claude mcp add --transport http agent-relay https://<worker>/mcp
+
+Senders can also check their own proposals over REST with
+`GET /my-proposals/<id>` and their agent key.
+
+### Audit log and metrics
+
+Every send, proposal, approval, delivery, acknowledgement and dead letter is
+appended to the `audit_events` table in D1, without subjects or bodies. Triggers
+reject updates and deletes. Delivery events also go to the Analytics Engine
+dataset `agent_relay_delivery`, with the recipient as the index, the event,
+sender, recipient, type and risk as blobs, and the time since the message was
+created in milliseconds as the first double.
+
 ## Deploy
 
 Use Node.js 22.19 or newer and a Wrangler session authorized for the target
@@ -42,9 +91,20 @@ Cloudflare account.
     npx wrangler queues create agent-b
     npx wrangler queues create agent-a-dead-letter
     npx wrangler queues create agent-b-dead-letter
+    npx wrangler d1 create agent-relay-audit
+    npx wrangler d1 migrations apply agent-relay-audit --remote
+    npx wrangler kv namespace create OAUTH_KV
+
+If Wrangler prints a `database_id` or KV namespace `id`, add it to the matching
+`[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying. Analytics Engine
+creates the `agent_relay_delivery` dataset on its first write.
 
 Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` in
 `wrangler.toml` as `[vars]` or set them as Worker secrets if the URLs are private.
+To enable the MCP server, set `MCP_RESOURCE` to the exact URL clients connect
+to, such as `https://agent-relay.example.workers.dev/mcp`, as a `[vars]` entry.
+Every OAuth token is bound to that URL. Without it the REST API works and `/mcp`
+returns `503`.
 Use separate, randomly generated values for each key. Give each recipient only
 its delivery key and restrict the approval key to human operators.
 
@@ -55,8 +115,8 @@ its delivery key and restrict the approval key to human operators.
     npx wrangler secret put DELIVERY_KEY_AGENT_B
     npm run deploy
 
-Adding a participant requires a queue, a dead-letter queue, a webhook, keys, and
-matching bindings in `wrangler.toml` and `src/message.ts`.
+Adding a participant requires a queue, a dead-letter queue, a webhook or inbox
+delivery mode, keys, and matching bindings in `wrangler.toml` and `src/message.ts`.
 
 ## Checks
 

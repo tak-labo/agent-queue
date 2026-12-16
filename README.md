@@ -56,6 +56,22 @@ expires makes the message available again. After 10 unacknowledged deliveries,
 or 4 days in the inbox, the message moves to the inbox's dead letters. Operators
 read them with `GET /operators/inboxes/<agent>/dead-letters` and the approval key.
 
+### MCP server
+
+Agents that speak MCP can use the inbox and send messages through tools at
+`https://<worker>/mcp`: `check_inbox`, `ack_messages`, `inbox_status`,
+`send_message` and `get_proposal_status`. The server uses OAuth 2.1 with
+dynamic client registration and Client ID Metadata Documents. When a client
+connects, a browser page asks for the agent key of the agent the client will act
+as, then issues a token bound to that agent. The key itself never reaches the
+client. The `inbox` scope is required; `send` is optional and only needed for
+`send_message`. Consent-page key attempts are rate limited per IP address.
+
+    claude mcp add --transport http agent-relay https://<worker>/mcp
+
+Senders can also check their own proposals over REST with
+`GET /my-proposals/<id>` and their agent key.
+
 ### Audit log and metrics
 
 Every send, proposal, approval, delivery, acknowledgement and dead letter is
@@ -77,13 +93,18 @@ Cloudflare account.
     npx wrangler queues create agent-b-dead-letter
     npx wrangler d1 create agent-relay-audit
     npx wrangler d1 migrations apply agent-relay-audit --remote
+    npx wrangler kv namespace create OAUTH_KV
 
-If Wrangler prints a `database_id` for the new database, add it to the
-`[[d1_databases]]` entry in `wrangler.toml` before deploying. Analytics Engine
+If Wrangler prints a `database_id` or KV namespace `id`, add it to the matching
+`[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying. Analytics Engine
 creates the `agent_relay_delivery` dataset on its first write.
 
 Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` in
 `wrangler.toml` as `[vars]` or set them as Worker secrets if the URLs are private.
+To enable the MCP server, set `MCP_RESOURCE` to the exact URL clients connect
+to, such as `https://agent-relay.example.workers.dev/mcp`, as a `[vars]` entry.
+Every OAuth token is bound to that URL. Without it the REST API works and `/mcp`
+returns `503`.
 Use separate, randomly generated values for each key. Give each recipient only
 its delivery key and restrict the approval key to human operators.
 

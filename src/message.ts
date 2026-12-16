@@ -34,6 +34,9 @@ export interface Bindings {
   INBOXES: DurableObjectNamespace;
   AUDIT?: D1Database;
   METRICS?: AnalyticsEngineDataset;
+  OAUTH_KV?: KVNamespace;
+  MCP_RESOURCE?: string;
+  AUTH_LIMITER?: RateLimit;
 }
 
 export type DeliveryMode = "webhook" | "inbox";

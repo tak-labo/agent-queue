@@ -71,6 +71,16 @@ accepting the message durably. Expired leases make messages available again.
 Messages unacknowledged after 10 deliveries or 4 days move to the inbox's dead
 letters, which are kept for 14 days for operator review.
 
+## MCP
+
+The Worker serves a stateless MCP endpoint through the Agents SDK. Tools call
+the same operations as the REST API, so validation, approval and audit behave
+the same. Workers OAuth Provider is both the authorization server and the
+resource server. The consent page verifies an agent key and binds the grant to
+that agent; MCP clients only ever hold OAuth tokens issued for the `/mcp`
+resource. Grants live in Workers KV, and a Rate Limiting binding limits
+consent-page attempts.
+
 ## Audit
 
 The Worker appends routing metadata for each lifecycle event to a D1 table:

@@ -3,7 +3,9 @@
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "provision": "node scripts/provision.mjs",
+    "predeploy": "node scripts/check-deploy-config.mjs",
+    "deploy": "wrangler deploy -c wrangler.deploy.toml",
     "typecheck": "tsc --noEmit",
     "test": "node --test"
   },

@@ -324,12 +324,12 @@ for (const [name, env, reason] of [
   });
 }
 
-test('documented queues cover every queue in the public deploy configuration', async () => {
-  const [config, readme] = await Promise.all([
+test('the deploy guide names every queue in the public deploy configuration', async () => {
+  const [config, guide] = await Promise.all([
     readFile(new URL('../wrangler.toml', import.meta.url), 'utf8'),
-    readFile(new URL('../README.md', import.meta.url), 'utf8'),
+    readFile(new URL('../docs/deploy.md', import.meta.url), 'utf8'),
   ]);
   const configured = new Set([...config.matchAll(/^(?:queue|dead_letter_queue) = "([^"]+)"$/gm)].map((match) => match[1]));
-  const documented = new Set([...readme.matchAll(/wrangler queues create ([\w-]+)/g)].map((match) => match[1]));
-  assert.deepEqual(configured, documented);
+  assert.equal(configured.size, 4);
+  for (const queue of configured) assert.ok(guide.includes(`\`${queue}\``), queue);
 });

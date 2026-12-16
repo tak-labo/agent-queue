@@ -8,7 +8,7 @@
 
 ## 基盤
 - Cloudflare Queues（Workers Free: 1日10,000操作≒約3,300通、保持24時間）
-- 入口はWorker 1本（queue.tak-lab.com想定）。Cloudflare Accessまたは
+- 入口はWorker 1本。Cloudflare Accessまたは
   エージェント別APIキーで認証する。
 
 ## キュー構成

@@ -18,8 +18,8 @@
 ## メッセージ形式（JSON、128KB上限）
 {
   "id": "uuid",
-  "from": "moko",
-  "to": "hermes",
+  "from": "agent-a",
+  "to": "agent-b",
   "type": "task | result | question | notice",
   "subject": "Warpgate検証",
   "body": "...",

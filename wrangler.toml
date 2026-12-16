@@ -7,9 +7,26 @@ compatibility_flags = ["nodejs_compat"]
 name = "APPROVALS"
 class_name = "Approval"
 
+[[durable_objects.bindings]]
+name = "INBOXES"
+class_name = "Inbox"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Approval"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Inbox"]
+
+[[d1_databases]]
+binding = "AUDIT"
+database_name = "agent-relay-audit"
+migrations_dir = "migrations"
+
+[[analytics_engine_datasets]]
+binding = "METRICS"
+dataset = "agent_relay_delivery"
 
 [[queues.producers]]
 queue = "agent-a"

@@ -63,5 +63,20 @@ cannot be delivered until an operator acts, such as those with a missing webhook
 are logged and retried hourly. Messages that exhaust transport retries go to a
 dead-letter queue for operator review.
 
-Pull delivery, a rejection endpoint, execution-state tracking, and automated
-append-only audit records and record-store links are future work.
+Recipients without a public endpoint use inbox delivery. The queue consumer
+stores each approved message in a Durable Object inbox for the recipient,
+deduplicated by message ID for 4 days after acknowledgement. Recipients lease
+messages over REST or a hibernatable WebSocket and acknowledge each lease after
+accepting the message durably. Expired leases make messages available again.
+Messages unacknowledged after 10 deliveries or 4 days move to the inbox's dead
+letters, which are kept for 14 days for operator review.
+
+## Audit
+
+The Worker appends routing metadata for each lifecycle event to a D1 table:
+the event, message ID, sender, recipient, type, risk and acting party, never the
+subject or body. Database triggers reject updates and deletes. Audit and metric
+writes are best effort and never block delivery.
+
+A rejection endpoint, execution-state tracking, and record-store links are future
+work.

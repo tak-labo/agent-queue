@@ -26,9 +26,26 @@ export interface Bindings {
   WEBHOOK_AGENT_B?: string;
   DELIVERY_KEY_AGENT_A?: string;
   DELIVERY_KEY_AGENT_B?: string;
+  DELIVERY_MODE_AGENT_A?: string;
+  DELIVERY_MODE_AGENT_B?: string;
   Q_AGENT_A: Queue<Message>;
   Q_AGENT_B: Queue<Message>;
   APPROVALS: DurableObjectNamespace;
+  INBOXES: DurableObjectNamespace;
+  AUDIT?: D1Database;
+  METRICS?: AnalyticsEngineDataset;
+}
+
+export type DeliveryMode = "webhook" | "inbox";
+
+/** Webhook delivery stays the default so existing deployments keep working. */
+export function deliveryMode(env: Bindings, agent: Agent): DeliveryMode | null {
+  const mode = env[`DELIVERY_MODE_${bindingSuffix(agent)}`] ?? "webhook";
+  return mode === "webhook" || mode === "inbox" ? mode : null;
+}
+
+export function inboxFor(env: Bindings, agent: Agent): DurableObjectStub {
+  return env.INBOXES.get(env.INBOXES.idFromName(agent));
 }
 
 export function bindingSuffix(agent: Agent): "AGENT_A" | "AGENT_B" {

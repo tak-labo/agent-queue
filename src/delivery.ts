@@ -1,4 +1,5 @@
-import { bindingSuffix } from "./message.ts";
+import { bindingSuffix, deliveryMode, inboxFor } from "./message.ts";
+import { observe } from "./observe.ts";
 import type { Bindings, Message } from "./message.ts";
 
 // Cloudflare Queues accepts delays of up to 12 hours.
@@ -15,9 +16,17 @@ export function backoffSeconds(attempts: number): number {
 
 type Entry = MessageBatch<Message>["messages"][number];
 
-function holdForOperator(entry: Entry, queue: string, reason: string): void {
+async function holdForOperator(env: Bindings, entry: Entry, queue: string, reason: string): Promise<void> {
   console.error(`agent-relay: message ${entry.body.id} in queue ${queue} cannot be delivered: ${reason}`);
   entry.retry({ delaySeconds: CONFIG_DELAY_SECONDS });
+  if (typeof entry.body.id === "string" && typeof entry.body.created_at === "string") {
+    await observe(env, "held", { message: entry.body, actor: "relay", detail: reason });
+  }
+}
+
+async function retryLater(env: Bindings, entry: Entry, reason: string): Promise<void> {
+  entry.retry({ delaySeconds: backoffSeconds(entry.attempts) });
+  await observe(env, "delivery_failed", { message: entry.body, actor: "relay", detail: reason });
 }
 
 function endpointFor(env: Bindings, recipient: Message["to"]): URL | string {
@@ -40,20 +49,41 @@ export async function deliver(batch: MessageBatch<Message>, env: Bindings): Prom
   for (const entry of batch.messages) {
     const message = entry.body;
     if (message.to !== "agent-a" && message.to !== "agent-b") {
-      holdForOperator(entry, batch.queue, "unknown recipient");
+      await holdForOperator(env, entry, batch.queue, "unknown recipient");
       continue;
     }
     if (batch.queue !== message.to) {
-      holdForOperator(entry, batch.queue, `addressed to ${message.to}`);
+      await holdForOperator(env, entry, batch.queue, `addressed to ${message.to}`);
       continue;
     }
     if ((message.requires_approval || message.risk === "high") && !message.approved_at) {
-      holdForOperator(entry, batch.queue, "approval is required but missing");
+      await holdForOperator(env, entry, batch.queue, "approval is required but missing");
+      continue;
+    }
+    const mode = deliveryMode(env, message.to);
+    if (!mode) {
+      await holdForOperator(env, entry, batch.queue, `DELIVERY_MODE_${bindingSuffix(message.to)} must be "webhook" or "inbox"`);
+      continue;
+    }
+    if (mode === "inbox") {
+      try {
+        const response = await inboxFor(env, message.to).fetch("https://inbox.internal/messages", {
+          method: "PUT",
+          body: JSON.stringify(message),
+        });
+        if (response.ok) {
+          entry.ack();
+          continue;
+        }
+        await retryLater(env, entry, `inbox returned ${response.status}`);
+      } catch {
+        await retryLater(env, entry, "inbox unavailable");
+      }
       continue;
     }
     const url = endpointFor(env, message.to);
     if (typeof url === "string") {
-      holdForOperator(entry, batch.queue, url);
+      await holdForOperator(env, entry, batch.queue, url);
       continue;
     }
 
@@ -72,11 +102,13 @@ export async function deliver(batch: MessageBatch<Message>, env: Bindings): Prom
       if (response.body) void response.body.cancel().catch(() => {});
       if (response.ok) {
         entry.ack();
+        await observe(env, "delivered", { message, actor: "webhook" });
         continue;
       }
+      await retryLater(env, entry, `webhook returned ${response.status}`);
     } catch {
       // Network errors and timeouts are retried like failed responses.
+      await retryLater(env, entry, "webhook unreachable");
     }
-    entry.retry({ delaySeconds: backoffSeconds(entry.attempts) });
   }
 }

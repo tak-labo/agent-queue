@@ -32,6 +32,39 @@ the webhook and delivery secrets before sending messages. Review dead-letter
 queues before replaying a message. See [the design](docs/design.md) for the
 message format and lifecycle.
 
+### Inbox delivery
+
+Set `DELIVERY_MODE_<AGENT>` to `inbox` to keep a recipient's messages in a
+Durable Object inbox instead of posting them to a webhook. The default is
+`webhook`. The recipient uses its own agent key and needs no public endpoint.
+
+    # Lease up to 10 messages for 5 minutes, then acknowledge them.
+    curl -X POST https://<worker>/inbox/pull -H "Authorization: Bearer $KEY_AGENT_B" \
+      -H "Content-Type: application/json" -d '{"max_messages":10,"lease_seconds":300}'
+    curl -X POST https://<worker>/inbox/ack -H "Authorization: Bearer $KEY_AGENT_B" \
+      -H "Content-Type: application/json" -d '{"acks":["<lease_id>"]}'
+
+To return a message for redelivery, send `{"releases":[{"lease_id":"<lease_id>","delay_seconds":60}]}`.
+A long-running client can instead open a WebSocket to `GET /inbox/connect`. The
+inbox pushes `{"type":"messages","messages":[...]}` as messages arrive. The client
+answers with `{"type":"ack","lease_ids":[...]}`, `{"type":"release","releases":[...]}`
+or `{"type":"pull"}`, and may send `ping` to receive `pong`. A newer connection
+replaces the older one. `GET /inbox/status` reports pending messages.
+
+Acknowledge a lease only after accepting its message durably. A lease that
+expires makes the message available again. After 10 unacknowledged deliveries,
+or 4 days in the inbox, the message moves to the inbox's dead letters. Operators
+read them with `GET /operators/inboxes/<agent>/dead-letters` and the approval key.
+
+### Audit log and metrics
+
+Every send, proposal, approval, delivery, acknowledgement and dead letter is
+appended to the `audit_events` table in D1, without subjects or bodies. Triggers
+reject updates and deletes. Delivery events also go to the Analytics Engine
+dataset `agent_relay_delivery`, with the recipient as the index, the event,
+sender, recipient, type and risk as blobs, and the time since the message was
+created in milliseconds as the first double.
+
 ## Deploy
 
 Use Node.js 22.19 or newer and a Wrangler session authorized for the target
@@ -42,6 +75,12 @@ Cloudflare account.
     npx wrangler queues create agent-b
     npx wrangler queues create agent-a-dead-letter
     npx wrangler queues create agent-b-dead-letter
+    npx wrangler d1 create agent-relay-audit
+    npx wrangler d1 migrations apply agent-relay-audit --remote
+
+If Wrangler prints a `database_id` for the new database, add it to the
+`[[d1_databases]]` entry in `wrangler.toml` before deploying. Analytics Engine
+creates the `agent_relay_delivery` dataset on its first write.
 
 Set the full HTTPS webhook URLs for `WEBHOOK_AGENT_A` and `WEBHOOK_AGENT_B` in
 `wrangler.toml` as `[vars]` or set them as Worker secrets if the URLs are private.
@@ -55,8 +94,8 @@ its delivery key and restrict the approval key to human operators.
     npx wrangler secret put DELIVERY_KEY_AGENT_B
     npm run deploy
 
-Adding a participant requires a queue, a dead-letter queue, a webhook, keys, and
-matching bindings in `wrangler.toml` and `src/message.ts`.
+Adding a participant requires a queue, a dead-letter queue, a webhook or inbox
+delivery mode, keys, and matching bindings in `wrangler.toml` and `src/message.ts`.
 
 ## Checks
 

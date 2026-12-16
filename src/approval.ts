@@ -1,4 +1,5 @@
 import { enqueue } from "./message.ts";
+import { observe } from "./observe.ts";
 import type { Bindings, Message } from "./message.ts";
 
 const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
@@ -70,6 +71,7 @@ export class Approval {
     }
     // An interrupted write can lead to redelivery with the same message ID.
     await storage.put<Proposal>("proposal", { ...proposal, message, status: "queued" });
+    await observe(this.#env, "approved", { message, actor: "operator" });
     return 200;
   }
 

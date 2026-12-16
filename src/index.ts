@@ -1,17 +1,19 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { MiddlewareHandler } from "hono";
+import { accessConfig, verifyAccessToken } from "./access.ts";
 import { agentForKey, agentIdentities, bearer, isDeliveryKey, matches } from "./auth.ts";
 import { deliver } from "./delivery.ts";
 import { AGENTS, inboxFor } from "./message.ts";
 import type { Agent, Bindings } from "./message.ts";
+import { decide, readProposal } from "./proposals.ts";
 import { inboxStatus, PROPOSAL_ID, proposalStatus, pullInbox, settleInbox, submit } from "./tools.ts";
 import type { Outcome } from "./tools.ts";
 
 export { Approval } from "./approval.ts";
 export { Inbox } from "./inbox.ts";
 
-type Env = { Bindings: Bindings; Variables: { sender: Agent } };
+type Env = { Bindings: Bindings; Variables: { sender: Agent; operator: string } };
 
 const app = new Hono<Env>();
 
@@ -71,14 +73,35 @@ app.get("/my-proposals/:id", agentOnly, async (c) => {
   return reply(await proposalStatus(c.env, c.get("sender"), c.req.param("id")), { "Cache-Control": "no-store" });
 });
 
-app.use("/operators/*", async (c, next) => {
-  const key = bearer(c.req.header("authorization"));
-  if (!matches(key, c.env.APPROVAL_KEY) || agentIdentities(c.env, key).length || isDeliveryKey(c.env, key)) {
-    return c.json({ error: "unauthorized" }, 401);
+/**
+ * Operators sign in with Cloudflare Access when ACCESS_TEAM_DOMAIN and
+ * ACCESS_AUD are set; the approval key is then refused. Without Access the
+ * approval key is required, as before.
+ */
+const operatorOnly: MiddlewareHandler<Env> = async (c, next) => {
+  const config = accessConfig(c.env);
+  let actor: string | null = null;
+  if (config) {
+    try {
+      actor = (await verifyAccessToken(c.req.header("cf-access-jwt-assertion"), config))?.actor ?? null;
+    } catch (error) {
+      console.error(`agent-relay: Access verification failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      return c.json({ error: "operator sign-in is temporarily unavailable" }, 503);
+    }
+  } else {
+    const key = bearer(c.req.header("authorization"));
+    if (matches(key, c.env.APPROVAL_KEY) && !agentIdentities(c.env, key).length && !isDeliveryKey(c.env, key)) {
+      actor = "approval-key";
+    }
   }
+  if (!actor) return c.json({ error: "unauthorized" }, 401);
+  c.set("operator", actor);
   await next();
   c.header("Cache-Control", "no-store");
-});
+};
+
+app.use("/operators/*", operatorOnly);
+app.use("/proposals/*", operatorOnly);
 
 app.get("/operators/inboxes/:agent/dead-letters", async (c) => {
   const agent = AGENTS.find((name) => name === c.req.param("agent"));
@@ -90,27 +113,21 @@ app.get("/operators/inboxes/:agent/dead-letters", async (c) => {
   }
 });
 
-app.use("/proposals/*", async (c, next) => {
-  const key = bearer(c.req.header("authorization"));
-  if (!matches(key, c.env.APPROVAL_KEY) || agentIdentities(c.env, key).length || isDeliveryKey(c.env, key)) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
-  await next();
-  c.header("Cache-Control", "no-store");
-});
-
-app.get("/proposals/:id", (c) => lookup(c.env, c.req.param("id"), "GET"));
-app.post("/proposals/:id/approve", (c) => lookup(c.env, c.req.param("id"), "POST"));
-
-async function lookup(env: Bindings, id: string, method: "GET" | "POST"): Promise<Response> {
+async function proposalRoute(id: string, action: () => Promise<Outcome>): Promise<Response> {
   if (!PROPOSAL_ID.test(id)) return Response.json({ error: "proposal not found" }, { status: 404 });
   try {
-    const proposal = env.APPROVALS.get(env.APPROVALS.idFromName(id));
-    return await proposal.fetch("https://approval.internal/", { method });
-  } catch {
+    return reply(await action());
+  } catch (error) {
+    console.error(`agent-relay: proposal ${id} failed: ${error instanceof Error ? error.message : "unknown error"}`);
     return Response.json({ error: "proposal unavailable" }, { status: 503 });
   }
 }
+
+app.get("/proposals/:id", (c) => proposalRoute(c.req.param("id"), () => readProposal(c.env, c.req.param("id"))));
+app.post("/proposals/:id/approve", (c) => proposalRoute(c.req.param("id"),
+  () => decide(c.env, c.req.param("id"), "approve", c.get("operator"))));
+app.post("/proposals/:id/reject", (c) => proposalRoute(c.req.param("id"),
+  () => decide(c.env, c.req.param("id"), "reject", c.get("operator"))));
 
 export { app };
 export default { fetch: app.fetch, queue: deliver };

@@ -2,6 +2,7 @@ import { BATCH_SIZE, LEASE_SECONDS, parseLeaseIds, parseReleases } from "./inbox
 import { enqueue, fitsInQueue, inboxFor, parseMessage } from "./message.ts";
 import type { Agent, Bindings, Message } from "./message.ts";
 import { observe } from "./observe.ts";
+import { propose, readProposal } from "./proposals.ts";
 
 /**
  * Operations shared by the REST API and the MCP server. Each returns a status
@@ -33,11 +34,7 @@ export async function submit(env: Bindings, sender: Agent, input: unknown): Prom
   if (!fitsInQueue(message)) return { status: 413, body: { error: "message too large" } };
   try {
     if (message.requires_approval) {
-      const proposal = env.APPROVALS.get(env.APPROVALS.idFromName(message.id));
-      const outcome = await json(await proposal.fetch("https://approval.internal/", {
-        method: "PUT",
-        body: JSON.stringify(message),
-      }));
+      const outcome = await propose(env, message);
       if (outcome.status < 300) await observe(env, "proposed", { message, actor: message.from });
       return outcome;
     }
@@ -80,18 +77,12 @@ export async function proposalStatus(env: Bindings, agent: Agent, id: string): P
   const notFound = { status: 404, body: { error: "proposal not found" } };
   if (!PROPOSAL_ID.test(id)) return notFound;
   try {
-    const outcome = await json(await env.APPROVALS.get(env.APPROVALS.idFromName(id)).fetch("https://approval.internal/"));
-    if (outcome.status === 410) return outcome;
-    const proposal = outcome.body as { message?: Message; status?: string; expiresAt?: number };
-    if (outcome.status !== 200 || proposal.message?.from !== agent) return notFound;
+    const outcome = await readProposal(env, id);
+    if (outcome.body.from !== agent) return outcome.status === 404 ? outcome : notFound;
+    const { status, expires_at: expiresAt, decided_at: decidedAt, approved_at: approvedAt } = outcome.body;
     return {
-      status: 200,
-      body: {
-        id,
-        status: proposal.status,
-        expires_at: new Date(proposal.expiresAt ?? 0).toISOString(),
-        approved_at: proposal.message.approved_at ?? null,
-      },
+      status: outcome.status,
+      body: { id, status, expires_at: expiresAt, decided_at: decidedAt ?? null, approved_at: approvedAt ?? null },
     };
   } catch {
     return { status: 503, body: { error: "proposal unavailable" } };

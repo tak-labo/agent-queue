@@ -7,6 +7,7 @@ import { mcpHandler, SCOPES } from "./mcp.ts";
 import type { Bindings, Message } from "./message.ts";
 
 export { Approval, Inbox } from "./index.ts";
+export { ApprovalWorkflow } from "./approval-workflow.ts";
 
 const MCP_ROUTE = "/mcp";
 const OAUTH_PATHS = [MCP_ROUTE, "/authorize", "/oauth/", "/.well-known/oauth"];

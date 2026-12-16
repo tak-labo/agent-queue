@@ -37,13 +37,20 @@ data and secrets out of messages.
 
 ## Approval
 
-Messages with `requires_approval: true` or `risk: "high"` enter `proposed` status in
-a Durable Object dedicated to that message ID. A human operator uses the
-separate approval credential to read the stored message and approve it. An
-approved message gains an `approved_at` timestamp. After enqueue succeeds the
-proposal is marked `queued`. If enqueue fails, the operator can retry approval
-with the same ID. The Worker deletes proposal data after the 24-hour approval
-window.
+Messages with `requires_approval: true` or `risk: "high"` start a Workflows
+instance named by the message ID, and the message is stored in KV for review
+with a 24-hour expiry. The instance waits for one operator decision event for up
+to 24 hours. On approval it enqueues the message with an `approved_at` timestamp,
+retrying the enqueue step with backoff; on rejection or timeout it ends without
+enqueueing. Every outcome deletes the stored message. A sender can see the status
+of its own proposals, never anyone else's.
+
+Operators authenticate with Cloudflare Access when it is configured, and the
+approval key is then refused; otherwise they use the approval key. The audit log
+records the approver's Access email or service-token client ID, so it holds
+operators' personal email addresses. Proposals created before Workflows remain
+in the Approval Durable Object until their 24-hour window ends; a later release
+removes that class.
 
 The sender declares risk, so recipients must independently apply their own
 policy before acting. Require human approval for irreversible or high-impact
@@ -88,5 +95,4 @@ the event, message ID, sender, recipient, type, risk and acting party, never the
 subject or body. Database triggers reject updates and deletes. Audit and metric
 writes are best effort and never block delivery.
 
-A rejection endpoint, execution-state tracking, and record-store links are future
-work.
+Execution-state tracking and record-store links are future work.

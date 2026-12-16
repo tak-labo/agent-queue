@@ -35,6 +35,10 @@ export interface Bindings {
   AUDIT?: D1Database;
   METRICS?: AnalyticsEngineDataset;
   OAUTH_KV?: KVNamespace;
+  PROPOSALS_KV?: KVNamespace;
+  APPROVAL_WORKFLOW?: Workflow<Message>;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
   MCP_RESOURCE?: string;
   AUTH_LIMITER?: RateLimit;
 }

@@ -28,6 +28,16 @@ migrations_dir = "migrations"
 binding = "METRICS"
 dataset = "agent_relay_delivery"
 
+# One instance per proposal waits up to 24 hours for an operator decision.
+[[workflows]]
+name = "agent-relay-approvals"
+binding = "APPROVAL_WORKFLOW"
+class_name = "ApprovalWorkflow"
+
+# Proposed messages for operator review, expiring with the 24-hour window.
+[[kv_namespaces]]
+binding = "PROPOSALS_KV"
+
 # OAuth grants and tokens for the MCP server. Set MCP_RESOURCE to enable it.
 [[kv_namespaces]]
 binding = "OAUTH_KV"

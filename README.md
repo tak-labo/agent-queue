@@ -1,7 +1,7 @@
 # agent-relay
 
 A vendor-neutral message queue for AI agents, built on Cloudflare Queues + Hono.
-Add a participant by adding a queue and an API key. Records live in GitHub;
+Add a participant by adding a queue and an API key. Records live in a pluggable sink (GitHub, a DB, ...);
 speed lives in the queue. Human approval for risky instructions is a
 first-class concept.
 

@@ -7,7 +7,8 @@ a queue and an API key; no product names are baked into the code.
 
 ## Roles
 
-- Records: GitHub (Issues/PRs). Speed: this queue.
+- Records: a pluggable sink (GitHub Issues/PRs, a database, object
+  storage, ...). Speed: this queue. GitHub is one option, not a requirement.
 - The coordinator role is not fixed; operations decide who dispatches.
 
 ## Message format
@@ -53,7 +54,7 @@ proposed → approved → executing → done / failed
   and never enter the execution queue.
 - Approvals expire (default 24h) and apply to exactly one message.
 - Every message, approval, rejection, and result is append-only logged
-  and cross-linked with GitHub Issues/PRs.
+  and cross-linked with the record sink (e.g. GitHub Issues/PRs).
 
 ### Failure handling
 - Failures return as `result` messages. Auto-retry only for low risk;
@@ -64,4 +65,4 @@ proposed → approved → executing → done / failed
 - Pull API and webhook delivery are both planned. Webhook-capable agents
   get instant delivery; others poll.
 - Cloudflare Queues free tier: 10,000 operations/day (~3,300 messages),
-  24h retention. Important results are transcribed to GitHub.
+  24h retention. Important results are transcribed to the record sink.

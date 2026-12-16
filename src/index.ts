@@ -4,7 +4,8 @@ import type { MiddlewareHandler } from "hono";
 import { accessConfig, verifyAccessToken } from "./access.ts";
 import { agentForKey, agentIdentities, bearer, isDeliveryKey, matches } from "./auth.ts";
 import { deliver } from "./delivery.ts";
-import { AGENTS, inboxFor } from "./message.ts";
+import { bodyParticipants, bodyResponse } from "./bodies.ts";
+import { AGENTS, bindingSuffix, inboxFor } from "./message.ts";
 import type { Agent, Bindings } from "./message.ts";
 import { decide, readProposal } from "./proposals.ts";
 import { inboxStatus, PROPOSAL_ID, proposalStatus, pullInbox, settleInbox, submit } from "./tools.ts";
@@ -39,8 +40,9 @@ async function jsonObject(request: Request): Promise<Record<string, unknown> | n
   return typeof input === "object" && input !== null && !Array.isArray(input) ? input as Record<string, unknown> : null;
 }
 
+// Room for a 5 MiB body plus JSON escaping and the other fields.
 app.post("/send", agentOnly, bodyLimit({
-  maxSize: 160_000,
+  maxSize: 7 * 1024 * 1024,
   onError: (c) => c.json({ error: "request too large" }, 413),
 }), async (c) => reply(await submit(c.env, c.get("sender"), await c.req.json().catch(() => null))));
 
@@ -68,6 +70,26 @@ app.get("/inbox/connect", agentOnly, async (c) => {
 });
 
 app.get("/inbox/status", agentOnly, async (c) => reply(await inboxStatus(c.env, c.get("sender"))));
+
+/**
+ * A body stored in R2 is readable by the message's sender or recipient with
+ * their agent key, or by the recipient's webhook with its delivery key.
+ */
+app.get("/messages/:id/body", async (c) => {
+  const id = c.req.param("id");
+  if (!PROPOSAL_ID.test(id)) return c.json({ error: "body not found" }, 404);
+  const key = bearer(c.req.header("authorization"));
+  const agent = agentForKey(c.env, key);
+  if (!agent && !isDeliveryKey(c.env, key)) return c.json({ error: "unauthorized" }, 401);
+  const participants = await bodyParticipants(c.env, id).catch(() => undefined);
+  if (participants === undefined) return c.json({ error: "body unavailable" }, 503);
+  const recipientKey = participants && AGENTS.find((name) => name === participants.to);
+  const allowed = participants && (agent
+    ? agent === participants.from || agent === participants.to
+    : Boolean(recipientKey) && matches(key, c.env[`DELIVERY_KEY_${bindingSuffix(recipientKey!)}`]));
+  if (!allowed) return c.json({ error: "body not found; bodies are kept for 7 days" }, 404);
+  return bodyResponse(c.env, id);
+});
 
 app.get("/my-proposals/:id", agentOnly, async (c) => {
   return reply(await proposalStatus(c.env, c.get("sender"), c.req.param("id")), { "Cache-Control": "no-store" });
@@ -123,6 +145,11 @@ async function proposalRoute(id: string, action: () => Promise<Outcome>): Promis
   }
 }
 
+app.get("/proposals/:id/body", async (c) => {
+  const id = c.req.param("id");
+  if (!PROPOSAL_ID.test(id)) return c.json({ error: "body not found" }, 404);
+  return bodyResponse(c.env, id);
+});
 app.get("/proposals/:id", (c) => proposalRoute(c.req.param("id"), () => readProposal(c.env, c.req.param("id"))));
 app.post("/proposals/:id/approve", (c) => proposalRoute(c.req.param("id"),
   () => decide(c.env, c.req.param("id"), "approve", c.get("operator"))));

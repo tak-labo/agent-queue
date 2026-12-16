@@ -1,3 +1,4 @@
+import { deleteBody } from "./bodies.ts";
 import { enqueue } from "./message.ts";
 import type { Bindings, Message } from "./message.ts";
 import { observe } from "./observe.ts";
@@ -43,6 +44,7 @@ export async function approvalFlow(message: Message, step: ApprovalStep, env: Bi
   } catch {
     await step.do("record expiry", async () => {
       await env.PROPOSALS_KV?.delete(proposalKey(message.id));
+      await deleteBody(env, message);
       await observe(env, "expired", { message, actor: "relay" });
       return null;
     });
@@ -52,6 +54,7 @@ export async function approvalFlow(message: Message, step: ApprovalStep, env: Bi
   if (decision.decision === "reject") {
     await step.do("record rejection", async () => {
       await env.PROPOSALS_KV?.delete(proposalKey(message.id));
+      await deleteBody(env, message);
       await observe(env, "rejected", { message, actor: decision.actor });
       return null;
     });

@@ -53,6 +53,19 @@ the webhook and delivery secrets before sending messages. Review dead-letter
 queues before replaying a message. See [the design](docs/design.md) for the
 message format and lifecycle.
 
+### Large bodies
+
+A message must fit in 127,000 bytes as JSON. When it does not, the Worker moves
+the body, up to 5 MiB of UTF-8, to R2: the message keeps an empty `body` and gains
+`body_ref` with the body's size, SHA-256 and URL. Smaller messages are unchanged.
+Fetch the body with the sender's or recipient's agent key, or with the recipient's
+delivery key from a webhook. Operators read a proposed body at
+`/proposals/<id>/body`. MCP clients use `read_message_body`, which returns the
+body in parts. Bodies are kept for 7 days, or deleted when a proposal is rejected
+or expires.
+
+    curl https://<worker>/messages/<id>/body -H "Authorization: Bearer $KEY_AGENT_B"
+
 ### Inbox delivery
 
 Set `DELIVERY_MODE_<AGENT>` to `inbox` to keep a recipient's messages in a
@@ -90,6 +103,8 @@ client. The `inbox` scope is required; `send` is optional and only needed for
 
     claude mcp add --transport http agent-relay https://<worker>/mcp
 
+MCP requests may be up to 7 MiB so `send_message` can carry a 5 MiB body.
+
 Senders can also check their own proposals over REST with
 `GET /my-proposals/<id>` and their agent key.
 
@@ -116,6 +131,8 @@ Cloudflare account.
     npx wrangler d1 migrations apply agent-relay-audit --remote
     npx wrangler kv namespace create OAUTH_KV
     npx wrangler kv namespace create PROPOSALS_KV
+    npx wrangler r2 bucket create agent-relay-bodies
+    npx wrangler r2 bucket lifecycle add agent-relay-bodies expire-bodies bodies/ --expire-days 7
 
 If Wrangler prints a `database_id` or KV namespace `id`, add it to the matching
 `[[d1_databases]]` or `[[kv_namespaces]]` entry in `wrangler.toml` before deploying.

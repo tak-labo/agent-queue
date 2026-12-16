@@ -38,6 +38,11 @@ class_name = "ApprovalWorkflow"
 [[kv_namespaces]]
 binding = "PROPOSALS_KV"
 
+# Message bodies too large to send inline. Add a 7-day lifecycle rule (see README).
+[[r2_buckets]]
+binding = "BODIES"
+bucket_name = "agent-relay-bodies"
+
 # OAuth grants and tokens for the MCP server. Set MCP_RESOURCE to enable it.
 [[kv_namespaces]]
 binding = "OAUTH_KV"

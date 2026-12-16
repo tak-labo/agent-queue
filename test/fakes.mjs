@@ -103,3 +103,35 @@ export function fakeAudit() {
     }),
   };
 }
+
+/** An R2 bucket with put, head, ranged get and delete. */
+export function fakeR2() {
+  const objects = new Map();
+  const view = (key, entry, bytes) => ({
+    key,
+    size: entry.bytes.byteLength,
+    httpEtag: `"${key}"`,
+    customMetadata: entry.customMetadata,
+    httpMetadata: entry.httpMetadata,
+    body: new Response(bytes).body,
+    arrayBuffer: async () => bytes.slice().buffer,
+  });
+  return {
+    objects,
+    put: async (key, value, options = {}) => {
+      const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value);
+      objects.set(key, { bytes, customMetadata: options.customMetadata ?? {}, httpMetadata: options.httpMetadata ?? {} });
+    },
+    head: async (key) => {
+      const entry = objects.get(key);
+      return entry ? { ...view(key, entry, entry.bytes), body: undefined } : null;
+    },
+    get: async (key, options = {}) => {
+      const entry = objects.get(key);
+      if (!entry) return null;
+      const { offset = 0, length = entry.bytes.byteLength } = options.range ?? {};
+      return view(key, entry, entry.bytes.subarray(offset, offset + length));
+    },
+    delete: async (key) => { objects.delete(key); },
+  };
+}

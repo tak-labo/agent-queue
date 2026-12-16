@@ -30,9 +30,13 @@ the operator.
 The Worker sets the ID, sender and timestamp. Callers may omit `body`, `ref`,
 `risk` and `requires_approval`; risk defaults to low. A supplied risk must be one
 of the listed values, and a supplied approval flag must be a boolean. The API
-accepts request bodies up to 160,000 bytes and serialized messages up to 127,000
-UTF-8 bytes, leaving space for queue metadata and the approval timestamp. Put
-large payloads in a record store and pass a reference. Keep sensitive personal
+accepts request bodies up to 7 MiB. A serialized message must fit in 127,000
+UTF-8 bytes, leaving space for queue metadata and the approval timestamp; when
+it does not, the body (up to 5 MiB) moves to R2 and the message carries
+`body_ref` (size, SHA-256, URL) with an empty `body`. Only the sender, the
+recipient (with its agent or delivery key) and operators can read it. An R2
+lifecycle rule deletes bodies after 7 days, and rejected or expired proposals
+delete theirs at once. Attachments are future work. Keep sensitive personal
 data and secrets out of messages.
 
 ## Approval

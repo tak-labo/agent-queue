@@ -16,6 +16,8 @@ export interface Message {
   requires_approval: boolean;
   created_at: string;
   approved_at?: string;
+  /** Set when the body was moved to R2; body is then empty. */
+  body_ref?: { size: number; sha256: string; url: string };
 }
 
 export interface Bindings {
@@ -36,6 +38,7 @@ export interface Bindings {
   METRICS?: AnalyticsEngineDataset;
   OAUTH_KV?: KVNamespace;
   PROPOSALS_KV?: KVNamespace;
+  BODIES?: R2Bucket;
   APPROVAL_WORKFLOW?: Workflow<Message>;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
